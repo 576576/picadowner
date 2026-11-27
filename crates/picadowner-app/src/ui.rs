@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use gpui_kit::base::{Selectable, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 use gpui_kit::component::{
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
@@ -749,51 +750,67 @@ impl RootView {
                 })),
         );
 
+        // 与旧 Tauri 版 ComicCard.vue 一致：整张卡片是一个带边框的圆角容器，
+        // 封面与文字在同一张卡片内，不再用 Button 包裹封面导致出现横条框/割裂感。
+        let border = cx.theme().border;
+        let hover_bg = cx.theme().accent;
         div()
             .id(format!("comic-card-{key}"))
-            .p_2()
+            .p_1()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(border)
             .bg(cx.theme().background)
+            .hover(|style| style.bg(hover_bg))
             .child(
-                div().h_flex().gap_3().child(
-                    Button::new(format!("cover-button-{key}"))
-                        .child(self.cover(
-                            cx,
-                            format!("cover-image-{key}"),
-                            cover_url,
-                            88.0,
-                            118.0,
-                        ))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.pick_comic(pick_id.clone(), cx)
-                        })),
-                )
-                .child(
-                    div().v_flex().flex_1().min_w_0().gap_1().child(
-                        Button::new(format!("title-button-{key}"))
-                            .child(
-                                Label::new(title)
-                                    .id(format!("title-label-{key}"))
-                                    .line_clamp(2)
-                                    .w_full(),
-                            )
+                div()
+                    .h_flex()
+                    .gap_3()
+                    // 封面本身可点，但不再套 Button（避免按钮边框形成横条）
+                    .child(
+                        div()
+                            .id(format!("cover-button-{key}"))
+                            .cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.pick_comic(title_id.clone(), cx)
-                            })),
+                                this.pick_comic(pick_id.clone(), cx)
+                            }))
+                            .child(self.cover(
+                                cx,
+                                format!("cover-image-{key}"),
+                                cover_url,
+                                88.0,
+                                118.0,
+                            )),
                     )
                     .child(
-                        Label::new(format!("作者：{author}"))
-                            .id(format!("author-label-{key}"))
-                            .text_color(cx.theme().danger),
-                    )
-                    .child(
-                        Label::new(format!("分类：{}", categories.join(", ")))
-                            .id(format!("category-label-{key}"))
-                            .line_clamp(1)
-                            .w_full()
-                            .text_color(cx.theme().muted_foreground),
-                    )
-                    .child(div().h_flex().gap_2().mt_auto().children(actions)),
-                ),
+                        div().v_flex().flex_1().min_w_0().gap_1().child(
+                            div()
+                                .id(format!("title-button-{key}"))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.pick_comic(title_id.clone(), cx)
+                                }))
+                                .child(
+                                    Label::new(title)
+                                        .id(format!("title-label-{key}"))
+                                        .line_clamp(2)
+                                        .w_full(),
+                                ),
+                        )
+                        .child(
+                            Label::new(format!("作者：{author}"))
+                                .id(format!("author-label-{key}"))
+                                .text_color(cx.theme().danger),
+                        )
+                        .child(
+                            Label::new(format!("分类：{}", categories.join(", ")))
+                                .id(format!("category-label-{key}"))
+                                .line_clamp(1)
+                                .w_full()
+                                .text_color(cx.theme().muted_foreground),
+                        )
+                        .child(div().h_flex().gap_2().mt_auto().children(actions)),
+                    ),
             )
             .into_any_element()
     }
@@ -900,27 +917,36 @@ impl RootView {
                     })),
             );
         }
+        // 与旧 Tauri 版 FavoritePane.vue 一致：排序方式与"下载整个收藏夹"
+        // 在同一行，加载按钮也并入该行，不再各自独占一行。
         div()
             .v_flex()
             .gap_2()
             .p_2()
             .overflow_y_scrollbar()
-            .child(div().h_flex().gap_1().children(sort_buttons))
             .child(
-                Button::new("fav-load")
-                    .label("加载收藏夹")
-                    .on_click(cx.listener(|this, _, _, cx| this.load_favorite(cx))),
-            )
-            .child(
-                Button::new("fav-download-all")
-                    .label("下载整个收藏夹")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.run_core_async(
-                            cx,
-                            |core| picadowner_core::service::download_all_favorites(core),
-                            "已开始下载收藏夹",
-                        )
-                    })),
+                div()
+                    .h_flex()
+                    .gap_2()
+                    .children(sort_buttons)
+                    .child(
+                        Button::new("fav-load")
+                            .compact()
+                            .label("加载收藏夹")
+                            .on_click(cx.listener(|this, _, _, cx| this.load_favorite(cx))),
+                    )
+                    .child(
+                        Button::new("fav-download-all")
+                            .compact()
+                            .label("下载整个收藏夹")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.run_core_async(
+                                    cx,
+                                    |core| picadowner_core::service::download_all_favorites(core),
+                                    "已开始下载收藏夹",
+                                )
+                            })),
+                    ),
             )
             .children(cards)
     }
@@ -967,11 +993,17 @@ impl RootView {
             .gap_2()
             .p_2()
             .overflow_y_scrollbar()
-            .child(div().h_flex().gap_1().children(rank_tabs))
             .child(
-                Button::new("rank-load")
-                    .label("刷新榜单")
-                    .on_click(cx.listener(|this, _, _, cx| this.load_rank(cx))),
+                div()
+                    .h_flex()
+                    .gap_1()
+                    .children(rank_tabs)
+                    .child(
+                        Button::new("rank-load")
+                            .compact()
+                            .label("刷新榜单")
+                            .on_click(cx.listener(|this, _, _, cx| this.load_rank(cx))),
+                    ),
             )
             .children(cards)
     }
@@ -1147,6 +1179,30 @@ impl RootView {
             .into_any_element()
     }
 
+    /// 导出单本漫画（库存卡片上的 cbz/pdf 按钮）。
+    fn export_comic(&self, comic_id: String, cbz: bool, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        let Some(comic) = state
+            .read(cx)
+            .downloaded
+            .iter()
+            .find(|c| c.id == comic_id)
+            .cloned()
+        else {
+            return;
+        };
+        let core = state.read(cx).core();
+        let result = if cbz {
+            picadowner_core::service::export_cbz(core, comic)
+        } else {
+            picadowner_core::service::export_pdf(core, comic)
+        };
+        let _ = state.update(cx, |s, cx| match result {
+            Ok(()) => s.set_status(if cbz { "CBZ 导出完成" } else { "PDF 导出完成" }, cx),
+            Err(err) => s.set_error("导出失败", err.err_message, cx),
+        });
+    }
+
     fn export_checked(&self, cx: &mut Context<Self>, cbz: bool) {
         let state = self.state.clone();
         let checked = state.read(cx).checked_downloaded.clone();
@@ -1183,39 +1239,127 @@ impl RootView {
         for comic in comics {
             let id = comic.id.clone();
             let is_checked = checked.contains(&id);
-            let card = self.comic_card(
-                cx,
-                format!("downloaded-{}", id),
-                id.clone(),
-                comic.title.clone(),
-                comic.author.clone(),
-                comic.categories.clone(),
-                image_url(&comic.thumb.file_server, &comic.thumb.path),
-                true,
-                comic.comic_download_dir.clone(),
-            );
-            rows.push(
-                div().h_flex().gap_2().child(
-                    Checkbox::new(format!("downloaded-check-{}", id))
-                        .checked(is_checked)
-                        .on_change(cx.listener(move |this, value, _, cx| {
-                            let state = this.state.clone();
-                            let id = id.clone();
-                            let checked_value = *value;
-                            state.update(cx, |s, cx| {
-                                if checked_value {
-                                    if !s.checked_downloaded.contains(&id) {
-                                        s.checked_downloaded.push(id);
-                                    }
-                                } else {
-                                    s.checked_downloaded.retain(|x| x != &id);
-                                }
-                                cx.notify();
-                            });
-                        })),
-                )
-                .child(card),
-            );
+            // 与旧 Tauri 版 DownloadedComicCard.vue 一致：卡片带边框，
+            // 勾选框在封面旁，底部是 打开目录/导出cbz/导出pdf 三个操作。
+            let pick_id = id.clone();
+            let title_id = id.clone();
+            let check_id = id.clone();
+            let dir = comic.comic_download_dir.clone();
+            let dir_string = dir
+                .as_ref()
+                .map(|d| d.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let open_dir_string = dir_string.clone();
+            let export_cbz_id = id.clone();
+            let export_pdf_id = id.clone();
+            let card = div()
+                .id(format!("downloaded-card-{}", id))
+                .p_1()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(cx.theme().border)
+                .bg(cx.theme().background)
+                .child(
+                    div()
+                        .h_flex()
+                        .gap_3()
+                        .child(
+                            Checkbox::new(format!("downloaded-check-{}", id))
+                                .checked(is_checked)
+                                .on_change(cx.listener(move |this, value, _, cx| {
+                                    let state = this.state.clone();
+                                    let id = check_id.clone();
+                                    let checked_value = *value;
+                                    state.update(cx, |s, cx| {
+                                        if checked_value {
+                                            if !s.checked_downloaded.contains(&id) {
+                                                s.checked_downloaded.push(id);
+                                            }
+                                        } else {
+                                            s.checked_downloaded.retain(|x| x != &id);
+                                        }
+                                        cx.notify();
+                                    });
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id(format!("downloaded-cover-{}", id))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.pick_comic(pick_id.clone(), cx)
+                                }))
+                                .child(self.cover(
+                                    cx,
+                                    format!("downloaded-cover-img-{}", id),
+                                    image_url(&comic.thumb.file_server, &comic.thumb.path),
+                                    88.0,
+                                    118.0,
+                                )),
+                        )
+                        .child(
+                            div().v_flex().flex_1().min_w_0().gap_1().child(
+                                div()
+                                    .id(format!("downloaded-title-{}", id))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.pick_comic(title_id.clone(), cx)
+                                    }))
+                                    .child(
+                                        Label::new(comic.title.clone())
+                                            .id(format!("downloaded-title-label-{}", id))
+                                            .line_clamp(2)
+                                            .w_full(),
+                                    ),
+                            )
+                            .child(
+                                Label::new(format!("作者：{}", comic.author))
+                                    .id(format!("downloaded-author-{}", id))
+                                    .text_color(cx.theme().danger),
+                            )
+                            .child(
+                                Label::new(format!("分类：{}", comic.categories.join(", ")))
+                                    .id(format!("downloaded-cat-{}", id))
+                                    .line_clamp(1)
+                                    .w_full()
+                                    .text_color(cx.theme().muted_foreground),
+                            )
+                            .child(
+                                div().h_flex().gap_2().mt_auto()
+                                    .child(
+                                        Button::new(format!("downloaded-open-dir-{}", id))
+                                            .compact()
+                                            .label("打开目录")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if dir_string.is_empty() {
+                                                    return;
+                                                }
+                                                let d = open_dir_string.clone();
+                                                this.run_core_sync(cx, move |core| {
+                                                    picadowner_core::service::show_path_in_file_manager(core, &d)
+                                                }, "已打开目录");
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new(format!("downloaded-export-cbz-{}", id))
+                                            .compact()
+                                            .label("导出cbz")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.export_comic(export_cbz_id.clone(), true, cx)
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new(format!("downloaded-export-pdf-{}", id))
+                                            .compact()
+                                            .label("导出pdf")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.export_comic(export_pdf_id.clone(), false, cx)
+                                            })),
+                                    ),
+                            ),
+                        ),
+                );
+            rows.push(card);
         }
         div()
             .v_flex()
@@ -1248,16 +1392,19 @@ impl RootView {
                         ))
                     }),
             )
-            .child(Label::new("左键勾选需要导出的漫画，右侧按钮作用于勾选项"))
+            // 与旧 Tauri 版 DownloadedPane.vue 一致：
+            // 第一行 导出目录 + 更新库存；第二行 提示 + 右对齐的导出按钮；再往下是卡片列表。
             .child(
                 div().h_flex().gap_2()
                     .child(
                         Button::new("downloaded-refresh")
+                            .compact()
                             .label("刷新库存")
                             .on_click(cx.listener(|this, _, _, cx| this.load_downloaded(cx))),
                     )
                     .child(
                         Button::new("downloaded-update")
+                            .compact()
                             .label("更新已下载漫画")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.run_core_async(
@@ -1271,18 +1418,24 @@ impl RootView {
                     ),
             )
             .child(
-                div().h_flex().gap_2()
+                div().h_flex().gap_2().items_center()
+                    .child(Label::new("勾选后导出"))
                     .child(
-                        Button::new("export-cbz-checked")
-                            .primary()
-                            .label("导出cbz")
-                            .on_click(cx.listener(|this, _, _, cx| this.export_checked(cx, true))),
-                    )
-                    .child(
-                        Button::new("export-pdf-checked")
-                            .primary()
-                            .label("导出pdf")
-                            .on_click(cx.listener(|this, _, _, cx| this.export_checked(cx, false))),
+                        div().h_flex().gap_1().ml_auto()
+                            .child(
+                                Button::new("export-cbz-checked")
+                                    .primary()
+                                    .compact()
+                                    .label("cbz")
+                                    .on_click(cx.listener(|this, _, _, cx| this.export_checked(cx, true))),
+                            )
+                            .child(
+                                Button::new("export-pdf-checked")
+                                    .primary()
+                                    .compact()
+                                    .label("pdf")
+                                    .on_click(cx.listener(|this, _, _, cx| this.export_checked(cx, false))),
+                            ),
                     ),
             )
             .children(rows)
