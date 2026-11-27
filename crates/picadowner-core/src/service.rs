@@ -88,6 +88,16 @@ pub fn set_token(app: AppContext, token: String) -> CommandResult<()> {
     Ok(())
 }
 
+/// 供 UI 加载封面/头像：走与下载器相同的 HTTP 客户端（含代理配置）。
+pub async fn fetch_image(app: AppContext, url: String) -> CommandResult<(Vec<u8>, String)> {
+    let pica_client = app.get_pica_client();
+    let (bytes, format) = pica_client
+        .get_img_data_and_format(&url)
+        .await
+        .map_err(|err| CommandError::from("下载图片失败", err))?;
+    Ok((bytes.to_vec(), format!("{format:?}")))
+}
+
 pub async fn login(app: AppContext, email: String, password: String) -> CommandResult<String> {
     let pica_client = app.get_pica_client();
 

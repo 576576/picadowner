@@ -38,6 +38,29 @@ fn old_config_without_theme_mode_gets_system_default() {
 }
 
 #[test]
+fn config_changes_survive_reload() {
+    let data_dir = temp_data_dir();
+    let paths = AppPaths {
+        data_dir: data_dir.clone(),
+    };
+    let store = ConfigStore::load(&paths).unwrap();
+
+    let mut config = store.get();
+    config.chapter_concurrency = 7;
+    config.img_concurrency = 33;
+    config.dir_fmt = "自定义/{comic_title}/{order} {chapter_title}".to_string();
+    config.theme_mode = ThemePref::Dark;
+    store.replace(config.clone());
+    store.save().unwrap();
+
+    let reloaded = ConfigStore::load(&paths).unwrap().get();
+    assert_eq!(reloaded.chapter_concurrency, 7);
+    assert_eq!(reloaded.img_concurrency, 33);
+    assert_eq!(reloaded.dir_fmt, config.dir_fmt);
+    assert_eq!(reloaded.theme_mode, ThemePref::Dark);
+}
+
+#[test]
 fn comic_metadata_keeps_camel_case_fields() {
     let mut comic = Comic::default();
     comic.id = "abc".to_string();
