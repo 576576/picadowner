@@ -1,0 +1,1405 @@
+use std::path::PathBuf;
+
+use gpui_kit::base::{Selectable, StyledExt as _};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::component::{
+    button::{Button, ButtonVariants},
+    checkbox::Checkbox,
+    input::{Input, InputState},
+    label::Label,
+    tab::{Tab, TabBar},
+    scroll::ScrollableElement, ActiveTheme as _, Disableable, ThemeStyled, WindowExt,
+};
+use gpui_kit::*;
+use picadowner_core::config::{ProxyMode, ThemePref};
+use picadowner_core::download_manager::DownloadTaskState;
+use picadowner_core::errors::CommandResult;
+use picadowner_core::responses::{ImageRespData, UserProfileDetailRespData};
+use picadowner_core::types::{DownloadFormat, GetFavoriteSort, RankType, SearchSort};
+
+use crate::state::{AppState, ProgressItem};
+
+// 与旧 Tauri 版保持一致的页签顺序：本地库存排在章节详情之前。
+const TABS: [&str; 5] = ["搜索", "收藏夹", "排行榜", "本地库存", "章节详情"];
+const PROGRESS_TABS: [&str; 3] = ["未完成", "已完成", "导出进度"];
+const FALLBACK_AVATAR: &str =
+    "https://storage-b.picacomic.com/static/b3411e38-32f2-4ec4-a46c-2edee925dbbd.jpg";
+
+fn image_url(file_server: &str, path: &str) -> String {
+    if file_server.is_empty() || path.is_empty() {
+        return FALLBACK_AVATAR.to_string();
+    }
+    format!(
+        "{}/static/{}",
+        file_server.trim_end_matches('/'),
+        path.trim_start_matches('/')
+    )
+}
+
+fn thumb_url(thumb: &ImageRespData) -> String {
+    image_url(&thumb.file_server, &thumb.path)
+}
+
+fn avatar_url(profile: &UserProfileDetailRespData) -> String {
+    image_url(&profile.avatar.file_server, &profile.avatar.path)
+}
+
+fn set_input_value(input: &Entity<InputState>, value: String, window: &mut Window, cx: &mut App) {
+    input.update(cx, |state, cx| state.set_value(value, window, cx));
+}
+
+fn state_label(state: DownloadTaskState) -> &'static str {
+    match state {
+        DownloadTaskState::Pending => "排队中",
+        DownloadTaskState::Downloading => "下载中",
+        DownloadTaskState::Paused => "已暂停",
+        DownloadTaskState::Cancelled => "已取消",
+        DownloadTaskState::Completed => "已完成",
+        DownloadTaskState::Failed => "失败",
+    }
+}
+
+fn search_sort(index: usize) -> SearchSort {
+    match index {
+        1 => SearchSort::TimeOldest,
+        2 => SearchSort::LikeMost,
+        3 => SearchSort::ViewMost,
+        _ => SearchSort::TimeNewest,
+    }
+}
+
+fn favorite_sort(index: usize) -> GetFavoriteSort {
+    if index == 1 {
+        GetFavoriteSort::TimeOldest
+    } else {
+        GetFavoriteSort::TimeNewest
+    }
+}
+
+fn rank_type(index: usize) -> RankType {
+    match index {
+        0 => RankType::Day,
+        2 => RankType::Month,
+        _ => RankType::Week,
+    }
+}
+
+fn is_busy(state: DownloadTaskState) -> bool {
+    matches!(
+        state,
+        DownloadTaskState::Pending | DownloadTaskState::Downloading | DownloadTaskState::Paused
+    )
+}
+
+pub struct RootView {
+    state: Entity<AppState>,
+}
+
+impl RootView {
+    pub fn new(state: Entity<AppState>) -> Self {
+        Self { state }
+    }
+
+    fn set_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            s.tab = index;
+            cx.notify();
+        });
+        if index == 3 {
+            self.load_downloaded(cx);
+        }
+    }
+
+    fn set_progress_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            s.progress_tab = index;
+            cx.notify();
+        });
+    }
+
+    fn set_search_sort(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            s.search_sort = index;
+            cx.notify();
+        });
+        self.search(cx);
+    }
+
+    fn set_favorite_sort(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            s.favorite_sort = index;
+            cx.notify();
+        });
+        self.load_favorite(cx);
+    }
+
+    fn set_rank_type(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            s.rank_type = index;
+            cx.notify();
+        });
+        self.load_rank(cx);
+    }
+
+    fn pick_comic_from_input(&self, cx: &mut Context<Self>) {
+        let id = self.state.read(cx).comic_id_input.read(cx).value().trim().to_string();
+        if id.is_empty() {
+            self.state.update(cx, |s, cx| s.set_error("打开漫画失败", "请输入漫画ID", cx));
+            return;
+        }
+        self.pick_comic(id, cx);
+    }
+
+    fn search(&self, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        let core = state.read(cx).core();
+        let keyword = state.read(cx).keyword.read(cx).value().to_string();
+        let sort = search_sort(state.read(cx).search_sort);
+        cx.spawn(async move |_, cx| {
+            let result = picadowner_core::service::search_comic(core, keyword, sort, 1, Vec::new())
+            .await;
+            let _ = state.update(cx, |s, cx| match result {
+                Ok(v) => {
+                    s.search = Some(v);
+                    s.set_status("搜索完成", cx);
+                }
+                Err(err) => s.set_error("搜索失败", err.err_message, cx),
+            });
+        })
+        .detach();
+    }
+
+    fn load_favorite(&self, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        let core = state.read(cx).core();
+        let sort = favorite_sort(state.read(cx).favorite_sort);
+        cx.spawn(async move |_, cx| {
+            let result = picadowner_core::service::get_favorite(core, sort, 1).await;
+            let _ = state.update(cx, |s, cx| match result {
+                Ok(v) => {
+                    s.favorite = Some(v);
+                    s.set_status("收藏夹加载完成", cx);
+                }
+                Err(err) => s.set_error("加载收藏夹失败", err.err_message, cx),
+            });
+        })
+        .detach();
+    }
+
+    fn load_rank(&self, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        let core = state.read(cx).core();
+        let kind = rank_type(state.read(cx).rank_type);
+        cx.spawn(async move |_, cx| {
+            let result = picadowner_core::service::get_rank(core, kind).await;
+            let _ = state.update(cx, |s, cx| match result {
+                Ok(v) => {
+                    s.rank = Some(v);
+                    s.set_status("排行榜加载完成", cx);
+                }
+                Err(err) => s.set_error("加载排行榜失败", err.err_message, cx),
+            });
+        })
+        .detach();
+    }
+
+    fn load_downloaded(&self, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        let core = state.read(cx).core();
+        cx.spawn(async move |_, cx| {
+            let comics = picadowner_core::service::get_downloaded_comics(core);
+            let _ = state.update(cx, |s, cx| {
+                s.downloaded = comics;
+                s.set_status("本地库存已刷新", cx);
+            });
+        })
+        .detach();
+    }
+
+    fn pick_comic(&self, id: String, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        let core = state.read(cx).core();
+        cx.spawn(async move |_, cx| {
+            let result = picadowner_core::service::get_comic(core, id).await;
+            let _ = state.update(cx, |s, cx| match result {
+                Ok(comic) => {
+                    s.picked = Some(comic);
+                    s.checked_chapters.clear();
+                    s.tab = 4;
+                    s.set_status("已选择漫画", cx);
+                }
+                Err(err) => s.set_error("获取漫画详情失败", err.err_message, cx),
+            });
+        })
+        .detach();
+    }
+
+    fn run_core_async<F, Fut>(&self, cx: &mut Context<Self>, task: F, success: &'static str)
+    where
+        F: FnOnce(picadowner_core::context::AppContext) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = CommandResult<()>> + Send + 'static,
+    {
+        let state = self.state.clone();
+        let core = state.read(cx).core();
+        cx.spawn(async move |_, cx| {
+            let result = task(core).await;
+            let _ = state.update(cx, |s, cx| match result {
+                Ok(()) => s.set_status(success, cx),
+                Err(err) => s.set_error("操作失败", err.err_message, cx),
+            });
+        })
+        .detach();
+    }
+
+    fn run_core_sync<F>(&self, cx: &mut Context<Self>, task: F, success: &'static str)
+    where
+        F: FnOnce(picadowner_core::context::AppContext) -> CommandResult<()> + Send + 'static,
+    {
+        let state = self.state.clone();
+        let core = state.read(cx).core();
+        let result = task(core);
+        let _ = state.update(cx, |s, cx| match result {
+            Ok(()) => s.set_status(success, cx),
+            Err(err) => s.set_error("操作失败", err.err_message, cx),
+        });
+    }
+
+    fn apply_token(&self, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        let token = state.read(cx).token_input.read(cx).value().trim().to_string();
+        if token.is_empty() {
+            state.update(cx, |s, cx| s.set_error("保存 token 失败", "请输入 token", cx));
+            return;
+        }
+        let core = state.read(cx).core();
+        let result = picadowner_core::service::set_token(core.clone(), token);
+        if let Err(err) = result {
+            state.update(cx, |s, cx| s.set_error("保存 token 失败", err.err_message, cx));
+            return;
+        }
+        cx.spawn(async move |_, cx| {
+            let result = picadowner_core::service::get_user_profile(core).await;
+            let _ = state.update(cx, |s, cx| match result {
+                Ok(profile) => {
+                    s.profile = Some(profile);
+                    s.set_status("token 已保存到系统密钥链", cx);
+                }
+                Err(err) => s.set_error("获取用户信息失败", err.err_message, cx),
+            });
+        })
+        .detach();
+    }
+
+    fn open_login(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let state = state.clone();
+            let email = state.read(cx).login_email.clone();
+            let password = state.read(cx).login_password.clone();
+            dialog.title("账号登录").child(
+                div().v_flex().gap_3()
+                    .child(Input::new(&email))
+                    .child(Input::new(&password))
+                    .child(
+                        div().h_flex().gap_2()
+                            .child(
+                                Button::new("login-submit").primary().label("登录").on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    let state = state.clone();
+                                    let core = state.read(cx).core();
+                                    let email_value = email.read(cx).value().to_string();
+                                    let password_value = password.read(cx).value().to_string();
+                                    cx.spawn(async move |cx| {
+                                        let result = picadowner_core::service::login(core.clone(), email_value, password_value).await;
+                                        let _ = state.update(cx, |s, cx| match result {
+                                            Ok(token) => {
+                                                let _ = picadowner_core::service::set_token(core.clone(), token);
+                                                s.set_status("登录成功，token 已存入系统密钥链", cx);
+                                            }
+                                            Err(err) => s.set_error("登录失败", err.err_message, cx),
+                                        });
+                                    }).detach();
+                                }),
+                            )
+                            .child(Button::new("login-cancel").label("取消").on_click(|_, window, cx| window.close_dialog(cx))),
+                    ),
+            )
+        });
+    }
+
+    fn open_settings(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let state = state.clone();
+            let download_input = state.read(cx).config_download_dir.clone();
+            let export_input = state.read(cx).config_export_dir.clone();
+            let chapter_input = state.read(cx).config_chapter_concurrency.clone();
+            let img_input = state.read(cx).config_img_concurrency.clone();
+            let dir_fmt_input = state.read(cx).config_dir_fmt.clone();
+            let proxy_host_input = state.read(cx).config_proxy_host.clone();
+            let proxy_port_input = state.read(cx).config_proxy_port.clone();
+            let chapter_interval_input = state.read(cx).config_chapter_interval.clone();
+            let img_interval_input = state.read(cx).config_img_interval.clone();
+            let favorite_interval_input = state.read(cx).config_favorite_interval.clone();
+            let update_interval_input = state.read(cx).config_update_interval.clone();
+            let pref = state.read(cx).theme_pref;
+            let download_format = state.read(cx).config_download_format;
+            let proxy_mode = state.read(cx).config_proxy_mode;
+            let file_logger = state.read(cx).config_enable_file_logger;
+            let download_cover = state.read(cx).config_should_download_cover;
+
+            let mut format_buttons = Vec::new();
+            for (index, (label, value)) in [
+                ("jpg", DownloadFormat::Jpeg),
+                ("png", DownloadFormat::Png),
+                ("webp", DownloadFormat::Webp),
+                ("原始格式", DownloadFormat::Original),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let state = state.clone();
+                format_buttons.push(
+                    Button::new(format!("download-format-{index}"))
+                        .label(label)
+                        .selected(download_format == value)
+                        .on_click(move |_, _, cx| {
+                            state.update(cx, |s, cx| {
+                                s.config_download_format = value;
+                                cx.notify();
+                            });
+                        }),
+                );
+            }
+
+            let mut proxy_buttons = Vec::new();
+            for (index, (label, value)) in [
+                ("系统代理", ProxyMode::System),
+                ("直连", ProxyMode::NoProxy),
+                ("自定义", ProxyMode::Custom),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let state = state.clone();
+                proxy_buttons.push(
+                    Button::new(format!("proxy-mode-{index}"))
+                        .label(label)
+                        .selected(proxy_mode == value)
+                        .on_click(move |_, _, cx| {
+                            state.update(cx, |s, cx| {
+                                s.config_proxy_mode = value;
+                                cx.notify();
+                            });
+                        }),
+                );
+            }
+
+            dialog.title("配置").child(
+                div().v_flex().gap_3()
+                    .child(Label::new("下载目录"))
+                    .child(
+                        div().h_flex().gap_2()
+                            .child(Input::new(&download_input))
+                            .child({
+                                let input = download_input.clone();
+                                Button::new("pick-download-dir").label("选择").on_click(move |_, window, cx| {
+                                    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                                        set_input_value(&input, dir.display().to_string(), window, cx);
+                                    }
+                                })
+                            }),
+                    )
+                    .child(Label::new("导出目录"))
+                    .child(
+                        div().h_flex().gap_2()
+                            .child(Input::new(&export_input))
+                            .child({
+                                let input = export_input.clone();
+                                Button::new("pick-export-dir").label("选择").on_click(move |_, window, cx| {
+                                    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                                        set_input_value(&input, dir.display().to_string(), window, cx);
+                                    }
+                                })
+                            }),
+                    )
+                    .child(Label::new("下载格式"))
+                    .child(div().h_flex().gap_1().children(format_buttons))
+                    .child(Label::new("下载速度"))
+                    .child(
+                        div().h_flex().gap_2()
+                            .child(Input::new(&chapter_input))
+                            .child(Input::new(&img_input)),
+                    )
+                    .child(
+                        div().h_flex().gap_2()
+                            .child(Input::new(&chapter_interval_input))
+                            .child(Input::new(&img_interval_input)),
+                    )
+                    .child(
+                        div().h_flex().gap_2()
+                            .child(Input::new(&favorite_interval_input))
+                            .child(Input::new(&update_interval_input)),
+                    )
+                    .child(Label::new("代理类型"))
+                    .child(div().h_flex().gap_1().children(proxy_buttons))
+                    .child(
+                        div().h_flex().gap_2()
+                            .child(Input::new(&proxy_host_input))
+                            .child(Input::new(&proxy_port_input)),
+                    )
+                    .child(Label::new("下载目录格式"))
+                    .child(Input::new(&dir_fmt_input).w_full())
+                    .child(Label::new("其他"))
+                    .child(
+                        div().h_flex().gap_2()
+                            .child(Button::new("enable-file-logger").label("输出文件日志").selected(file_logger).on_click({
+                                let state = state.clone();
+                                move |_, _, cx| {
+                                    state.update(cx, |s, cx| {
+                                        s.config_enable_file_logger = !s.config_enable_file_logger;
+                                        cx.notify();
+                                    });
+                                }
+                            }))
+                            .child(Button::new("download-cover").label("下载封面").selected(download_cover).on_click({
+                                let state = state.clone();
+                                move |_, _, cx| {
+                                    state.update(cx, |s, cx| {
+                                        s.config_should_download_cover = !s.config_should_download_cover;
+                                        cx.notify();
+                                    });
+                                }
+                            })),
+                    )
+                    .child(Label::new("外观"))
+                    .child(
+                        div().h_flex().gap_2()
+                            .child(Button::new("theme-system").label("跟随系统").selected(pref == ThemePref::System)
+                                .on_click({
+                                    let state = state.clone();
+                                    move |_, window, cx| {
+                                    crate::theme::apply(ThemePref::System, Some(window), cx);
+                                    state.update(cx, |s, cx| { s.theme_pref = ThemePref::System; cx.notify(); });
+                                    }
+                                }))
+                            .child(Button::new("theme-light").label("浅色").selected(pref == ThemePref::Light)
+                                .on_click({
+                                    let state = state.clone();
+                                    move |_, _, cx| {
+                                    crate::theme::apply(ThemePref::Light, None, cx);
+                                    state.update(cx, |s, cx| { s.theme_pref = ThemePref::Light; cx.notify(); });
+                                    }
+                                }))
+                            .child(Button::new("theme-dark").label("深色").selected(pref == ThemePref::Dark)
+                                .on_click({
+                                    let state = state.clone();
+                                    move |_, _, cx| {
+                                    crate::theme::apply(ThemePref::Dark, None, cx);
+                                    state.update(cx, |s, cx| { s.theme_pref = ThemePref::Dark; cx.notify(); });
+                                    }
+                                })),
+                    )
+                    .child(
+                        div().h_flex().gap_2()
+                            .child(
+                                Button::new("settings-save").primary().label("保存").on_click({
+                                    let state = state.clone();
+                                    move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    let mut config = state.read(cx).config.clone();
+                                    config.download_dir = PathBuf::from(download_input.read(cx).value().to_string());
+                                    config.export_dir = PathBuf::from(export_input.read(cx).value().to_string());
+                                    config.dir_fmt = dir_fmt_input.read(cx).value().to_string();
+                                    config.proxy_host = proxy_host_input.read(cx).value().to_string();
+                                    if let Ok(v) = proxy_port_input.read(cx).value().parse::<u16>() { config.proxy_port = v; }
+                                    if let Ok(v) = chapter_input.read(cx).value().parse::<usize>() { config.chapter_concurrency = v.max(1); }
+                                    if let Ok(v) = img_input.read(cx).value().parse::<usize>() { config.img_concurrency = v.max(1); }
+                                    if let Ok(v) = chapter_interval_input.read(cx).value().parse::<u64>() { config.chapter_download_interval_sec = v; }
+                                    if let Ok(v) = img_interval_input.read(cx).value().parse::<u64>() { config.img_download_interval_sec = v; }
+                                    if let Ok(v) = favorite_interval_input.read(cx).value().parse::<u64>() { config.download_all_favorites_interval_sec = v; }
+                                    if let Ok(v) = update_interval_input.read(cx).value().parse::<u64>() { config.update_downloaded_comics_interval_sec = v; }
+                                    config.download_format = state.read(cx).config_download_format;
+                                    config.proxy_mode = state.read(cx).config_proxy_mode;
+                                    config.enable_file_logger = state.read(cx).config_enable_file_logger;
+                                    config.should_download_cover = state.read(cx).config_should_download_cover;
+                                    config.theme_mode = state.read(cx).theme_pref;
+                                    let core = state.read(cx).core();
+                                    let result = picadowner_core::service::save_config(core, config);
+                                    let _ = state.update(cx, |s, cx| match result {
+                                        Ok(()) => s.set_status("配置已保存，并发数修改需重启后生效", cx),
+                                        Err(err) => s.set_error("保存配置失败", err.err_message, cx),
+                                    });
+                                    }
+                                }),
+                            )
+                            .child(Button::new("settings-cancel").label("取消").on_click(|_, window, cx| window.close_dialog(cx))),
+                    ),
+            )
+        });
+    }
+
+    fn open_about(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.open_dialog(cx, |dialog, _, _| {
+            dialog
+                .title("关于")
+                .child("picadowner - 哔咔漫画多线程下载器（Rust + GPUI 版）")
+                .child("本工具仅作学习、研究、交流使用。")
+        });
+    }
+
+    fn open_logs(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let logs = state
+                .read(cx)
+                .logs
+                .iter()
+                .rev()
+                .take(200)
+                .map(|log| format!("{} [{:?}] {:?}", log.timestamp, log.level, log.fields))
+                .collect::<Vec<_>>();
+            dialog.title("日志").child(
+                div()
+                    .v_flex()
+                    .gap_1()
+                    .children(logs.into_iter().map(|line| Label::new(line))),
+            )
+        });
+    }
+
+    fn cover(
+        &self,
+        cx: &App,
+        id: String,
+        url: String,
+        width: f32,
+        height: f32,
+    ) -> impl IntoElement {
+        let bg = cx.theme().muted;
+        img(url)
+            .id(id)
+            .w(px(width))
+            .h(px(height))
+            .with_loading(move || div().size_full().bg(bg).into_any_element())
+            .with_fallback(move || {
+                div()
+                    .size_full()
+                    .bg(bg)
+                    .child("无封面")
+                    .into_any_element()
+            })
+    }
+
+    fn comic_card(
+        &self,
+        cx: &mut Context<Self>,
+        key: String,
+        comic_id: String,
+        title: String,
+        author: String,
+        categories: Vec<String>,
+        cover_url: String,
+        is_downloaded: bool,
+        download_dir: Option<PathBuf>,
+    ) -> AnyElement {
+        let pick_id = comic_id.clone();
+        let title_id = comic_id.clone();
+        let download_id = comic_id.clone();
+
+        let mut actions = Vec::new();
+        if is_downloaded {
+            if let Some(dir) = download_dir {
+                let dir_string = dir.to_string_lossy().into_owned();
+                actions.push(
+                    Button::new(format!("open-comic-dir-{key}"))
+                        .label("打开目录")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let dir_string = dir_string.clone();
+                            this.run_core_sync(
+                                cx,
+                                move |core| {
+                                    picadowner_core::service::show_path_in_file_manager(
+                                        core,
+                                        &dir_string,
+                                    )
+                                },
+                                "已打开目录",
+                            )
+                        })),
+                );
+            }
+        }
+        actions.push(
+            Button::new(format!("download-comic-{key}"))
+                .primary()
+                .label("一键下载")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let download_id = download_id.clone();
+                    this.run_core_async(
+                        cx,
+                        move |core| {
+                            picadowner_core::service::download_comic(core, download_id)
+                        },
+                        "已创建所有章节的下载任务",
+                    )
+                })),
+        );
+
+        div()
+            .id(format!("comic-card-{key}"))
+            .p_2()
+            .bg(cx.theme().background)
+            .child(
+                div().h_flex().gap_3().child(
+                    Button::new(format!("cover-button-{key}"))
+                        .child(self.cover(
+                            cx,
+                            format!("cover-image-{key}"),
+                            cover_url,
+                            88.0,
+                            118.0,
+                        ))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.pick_comic(pick_id.clone(), cx)
+                        })),
+                )
+                .child(
+                    div().v_flex().flex_1().min_w_0().gap_1().child(
+                        Button::new(format!("title-button-{key}"))
+                            .child(
+                                Label::new(title)
+                                    .id(format!("title-label-{key}"))
+                                    .line_clamp(2)
+                                    .w_full(),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.pick_comic(title_id.clone(), cx)
+                            })),
+                    )
+                    .child(
+                        Label::new(format!("作者：{author}"))
+                            .id(format!("author-label-{key}"))
+                            .text_color(cx.theme().danger),
+                    )
+                    .child(
+                        Label::new(format!("分类：{}", categories.join(", ")))
+                            .id(format!("category-label-{key}"))
+                            .line_clamp(1)
+                            .w_full()
+                            .text_color(cx.theme().muted_foreground),
+                    )
+                    .child(div().h_flex().gap_2().mt_auto().children(actions)),
+                ),
+            )
+            .into_any_element()
+    }
+
+    fn render_search(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let keyword = self.state.read(cx).keyword.clone();
+        let docs = self
+            .state
+            .read(cx)
+            .search
+            .as_ref()
+            .map(|r| r.docs.clone())
+            .unwrap_or_default();
+        let mut cards = Vec::new();
+        for comic in docs {
+            cards.push(self.comic_card(
+                cx,
+                format!("search-{}", comic.id),
+                comic.id.clone(),
+                comic.title.clone(),
+                comic.author.clone(),
+                comic.categories.clone(),
+                thumb_url(&comic.thumb),
+                comic.is_downloaded,
+                Some(comic.comic_download_dir.clone()),
+            ));
+        }
+        let sort_index = self.state.read(cx).search_sort;
+        let comic_id_input = self.state.read(cx).comic_id_input.clone();
+        let mut sort_buttons = Vec::new();
+        for (index, label) in ["新到旧", "旧到新", "最多爱心", "最多指名"]
+            .into_iter()
+            .enumerate()
+        {
+            sort_buttons.push(
+                Button::new(format!("search-sort-{index}"))
+                    .label(label)
+                    .selected(index == sort_index)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_search_sort(index, cx)
+                    })),
+            );
+        }
+
+        div()
+            .v_flex()
+            .gap_2()
+            .p_2()
+            .overflow_y_scrollbar()
+            .child(
+                div().h_flex().gap_2()
+                    .child(Input::new(&keyword).flex_1())
+                    .child(
+                        Button::new("search-button")
+                            .primary()
+                            .label("搜索")
+                            .on_click(cx.listener(|this, _, _, cx| this.search(cx))),
+                    ),
+            )
+            .child(div().h_flex().gap_1().children(sort_buttons))
+            .child(
+                div().h_flex().gap_2()
+                    .child(Input::new(&comic_id_input).flex_1())
+                    .child(
+                        Button::new("open-comic-by-id")
+                            .label("打开")
+                            .on_click(cx.listener(|this, _, _, cx| this.pick_comic_from_input(cx))),
+                    ),
+            )
+            .children(cards)
+    }
+
+    fn render_favorite(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let docs = self
+            .state
+            .read(cx)
+            .favorite
+            .as_ref()
+            .map(|r| r.docs.clone())
+            .unwrap_or_default();
+        let mut cards = Vec::new();
+        for comic in docs {
+            cards.push(self.comic_card(
+                cx,
+                format!("fav-{}", comic.id),
+                comic.id.clone(),
+                comic.title.clone(),
+                comic.author.clone(),
+                comic.categories.clone(),
+                thumb_url(&comic.thumb),
+                comic.is_downloaded,
+                Some(comic.comic_download_dir.clone()),
+            ));
+        }
+        let sort_index = self.state.read(cx).favorite_sort;
+        let mut sort_buttons = Vec::new();
+        for (index, label) in ["新到旧", "旧到新"].into_iter().enumerate() {
+            sort_buttons.push(
+                Button::new(format!("fav-sort-{index}"))
+                    .label(label)
+                    .selected(index == sort_index)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_favorite_sort(index, cx)
+                    })),
+            );
+        }
+        div()
+            .v_flex()
+            .gap_2()
+            .p_2()
+            .overflow_y_scrollbar()
+            .child(div().h_flex().gap_1().children(sort_buttons))
+            .child(
+                Button::new("fav-load")
+                    .label("加载收藏夹")
+                    .on_click(cx.listener(|this, _, _, cx| this.load_favorite(cx))),
+            )
+            .child(
+                Button::new("fav-download-all")
+                    .label("下载整个收藏夹")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.run_core_async(
+                            cx,
+                            |core| picadowner_core::service::download_all_favorites(core),
+                            "已开始下载收藏夹",
+                        )
+                    })),
+            )
+            .children(cards)
+    }
+
+    fn render_rank(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let docs = self
+            .state
+            .read(cx)
+            .rank
+            .as_ref()
+            .map(|r| r.to_vec())
+            .unwrap_or_default();
+        let mut cards = Vec::new();
+        for comic in docs {
+            cards.push(self.comic_card(
+                cx,
+                format!("rank-{}", comic.id),
+                comic.id.clone(),
+                comic.title.clone(),
+                comic.author.clone(),
+                comic.categories.clone(),
+                thumb_url(&comic.thumb),
+                comic.is_downloaded,
+                Some(comic.comic_download_dir.clone()),
+            ));
+        }
+        let rank_index = self.state.read(cx).rank_type;
+        let mut rank_tabs = Vec::new();
+        for (index, label) in ["过去24小时", "过去7天", "过去30天"]
+            .into_iter()
+            .enumerate()
+        {
+            rank_tabs.push(
+                Button::new(format!("rank-type-{index}"))
+                    .label(label)
+                    .selected(index == rank_index)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_rank_type(index, cx)
+                    })),
+            );
+        }
+        div()
+            .v_flex()
+            .gap_2()
+            .p_2()
+            .overflow_y_scrollbar()
+            .child(div().h_flex().gap_1().children(rank_tabs))
+            .child(
+                Button::new("rank-load")
+                    .label("刷新榜单")
+                    .on_click(cx.listener(|this, _, _, cx| this.load_rank(cx))),
+            )
+            .children(cards)
+    }
+
+    fn render_chapter(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(comic) = self.state.read(cx).picked.clone() else {
+            return div()
+                .p_2()
+                .child(Label::new("请先进行漫画搜索"))
+                .into_any_element();
+        };
+        let checked = self.state.read(cx).checked_chapters.clone();
+        let progresses = self.state.read(cx).progresses.clone();
+
+        let mut rows = Vec::new();
+        for chapter in &comic.chapter_infos {
+            let id = chapter.chapter_id.clone();
+            let is_checked = checked.contains(&id);
+            let busy = progresses
+                .iter()
+                .find(|p| p.chapter_id == id)
+                .map(|p| is_busy(p.state))
+                .unwrap_or(false);
+            let disabled = chapter.is_downloaded == Some(true) || busy;
+            let label = format!(
+                "{}{}",
+                chapter.chapter_title,
+                if chapter.is_downloaded == Some(true) {
+                    " (已下载)"
+                } else if busy {
+                    " (下载中)"
+                } else {
+                    ""
+                }
+            );
+            rows.push(
+                div().w(px(220.)).child(
+                    Checkbox::new(format!("chapter-{}", id))
+                        .label(label)
+                        .checked(is_checked)
+                        .disabled(disabled)
+                        .on_change(cx.listener(move |this, value, _, cx| {
+                            let state = this.state.clone();
+                            let id = id.clone();
+                            let checked_value = *value;
+                            state.update(cx, |s, cx| {
+                                if checked_value {
+                                    if !s.checked_chapters.contains(&id) {
+                                        s.checked_chapters.push(id);
+                                    }
+                                } else {
+                                    s.checked_chapters.retain(|x| x != &id);
+                                }
+                                cx.notify();
+                            });
+                        })),
+                ),
+            );
+        }
+
+        let comic_for_download = comic.clone();
+        let cover = self.cover(
+            cx,
+            format!("chapter-cover-{}", comic.id),
+            image_url(&comic.thumb.file_server, &comic.thumb.path),
+            96.0,
+            128.0,
+        );
+        let comic_title = comic.title.clone();
+        let author = comic.author.clone();
+        let categories = comic.categories.clone();
+        let open_dir = comic.comic_download_dir.clone();
+        let open_state = self.state.clone();
+
+        div()
+            .v_flex()
+            .flex_1()
+            .min_h_0()
+            .gap_2()
+            .child(
+                div().h_flex().gap_2().child(
+                    Button::new("chapter-refresh")
+                        .label("刷新")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let id = this
+                                .state
+                                .read(cx)
+                                .picked
+                                .as_ref()
+                                .map(|c| c.id.clone())
+                                .unwrap_or_default();
+                            this.pick_comic(id, cx);
+                        })),
+                )
+                .child(
+                    Button::new("chapter-download-checked")
+                        .primary()
+                        .label("下载勾选章节")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let state = this.state.clone();
+                            let comic = comic_for_download.clone();
+                            let ids = state.read(cx).checked_chapters.clone();
+                            let progresses = state.read(cx).progresses.clone();
+                            for id in ids {
+                                let chapter = comic.chapter_infos.iter().find(|c| c.chapter_id == id);
+                                if chapter.map(|c| c.is_downloaded == Some(true)).unwrap_or(true) {
+                                    continue;
+                                }
+                                let busy = progresses
+                                    .iter()
+                                    .find(|p| p.chapter_id == id)
+                                    .map(|p| is_busy(p.state))
+                                    .unwrap_or(false);
+                                if busy {
+                                    continue;
+                                }
+                                let core = state.read(cx).core();
+                                let _ = picadowner_core::service::create_download_task(
+                                    core,
+                                    comic.clone(),
+                                    id,
+                                );
+                            }
+                            state.update(cx, |s, cx| s.set_status("已创建下载任务", cx));
+                        })),
+                ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .child(div().h_flex().flex_wrap().gap_2().children(rows)),
+            )
+            .child(
+                div().h_flex().gap_3().p_2().child(cover).child(
+                    div().v_flex().flex_1().min_w_0().gap_1()
+                        .child(
+                            Label::new(comic_title)
+                                .id("chapter-comic-title")
+                                .line_clamp(2)
+                                .w_full(),
+                        )
+                        .child(
+                            Label::new(format!("作者：{author}"))
+                                .id("chapter-comic-author")
+                                .text_color(cx.theme().danger),
+                        )
+                        .child(
+                            Label::new(format!("分类：{}", categories.join(", ")))
+                                .id("chapter-comic-categories")
+                                .line_clamp(1)
+                                .w_full()
+                                .text_color(cx.theme().muted_foreground),
+                        )
+                        .when_some(open_dir, |this, dir| {
+                            let dir_string = dir.to_string_lossy().into_owned();
+                            let open_state = open_state.clone();
+                            this.child(
+                                Button::new("chapter-open-dir")
+                                    .label("打开下载目录")
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        let core = open_state.read(cx).core();
+                                        let _ = picadowner_core::service::show_path_in_file_manager(
+                                            core,
+                                            &dir_string,
+                                        );
+                                    })),
+                            )
+                        }),
+                ),
+            )
+            .into_any_element()
+    }
+
+    fn export_checked(&self, cx: &mut Context<Self>, cbz: bool) {
+        let state = self.state.clone();
+        let checked = state.read(cx).checked_downloaded.clone();
+        let comics = state
+            .read(cx)
+            .downloaded
+            .iter()
+            .filter(|c| checked.contains(&c.id))
+            .cloned()
+            .collect::<Vec<_>>();
+        if comics.is_empty() {
+            state.update(cx, |s, cx| s.set_error("导出失败", "请先勾选漫画", cx));
+            return;
+        }
+        for comic in comics {
+            let core = state.read(cx).core();
+            let result = if cbz {
+                picadowner_core::service::export_cbz(core, comic)
+            } else {
+                picadowner_core::service::export_pdf(core, comic)
+            };
+            let _ = state.update(cx, |s, cx| match result {
+                Ok(()) => s.set_status(if cbz { "CBZ 导出完成" } else { "PDF 导出完成" }, cx),
+                Err(err) => s.set_error("导出失败", err.err_message, cx),
+            });
+        }
+    }
+
+    fn render_downloaded(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let comics = self.state.read(cx).downloaded.clone();
+        let checked = self.state.read(cx).checked_downloaded.clone();
+        let export_input = self.state.read(cx).config_export_dir.clone();
+        let mut rows = Vec::new();
+        for comic in comics {
+            let id = comic.id.clone();
+            let is_checked = checked.contains(&id);
+            let card = self.comic_card(
+                cx,
+                format!("downloaded-{}", id),
+                id.clone(),
+                comic.title.clone(),
+                comic.author.clone(),
+                comic.categories.clone(),
+                image_url(&comic.thumb.file_server, &comic.thumb.path),
+                true,
+                comic.comic_download_dir.clone(),
+            );
+            rows.push(
+                div().h_flex().gap_2().child(
+                    Checkbox::new(format!("downloaded-check-{}", id))
+                        .checked(is_checked)
+                        .on_change(cx.listener(move |this, value, _, cx| {
+                            let state = this.state.clone();
+                            let id = id.clone();
+                            let checked_value = *value;
+                            state.update(cx, |s, cx| {
+                                if checked_value {
+                                    if !s.checked_downloaded.contains(&id) {
+                                        s.checked_downloaded.push(id);
+                                    }
+                                } else {
+                                    s.checked_downloaded.retain(|x| x != &id);
+                                }
+                                cx.notify();
+                            });
+                        })),
+                )
+                .child(card),
+            );
+        }
+        div()
+            .v_flex()
+            .gap_2()
+            .p_2()
+            .overflow_y_scrollbar()
+            .child(
+                div().h_flex().gap_2()
+                    .child(Label::new("导出目录"))
+                    .child(Input::new(&export_input).flex_1())
+                    .child({
+                        let input = export_input.clone();
+                        Button::new("pick-export-dir-main").label("选择").on_click(cx.listener(
+                            move |_, _, window, cx| {
+                                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                                    set_input_value(&input, dir.display().to_string(), window, cx);
+                                }
+                            },
+                        ))
+                    })
+                    .child({
+                        let input = export_input.clone();
+                        Button::new("open-export-dir-main").label("打开").on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                let dir = input.read(cx).value().to_string();
+                                this.run_core_sync(cx, move |core| {
+                                    picadowner_core::service::show_path_in_file_manager(core, &dir)
+                                }, "已打开导出目录");
+                            },
+                        ))
+                    }),
+            )
+            .child(Label::new("左键勾选需要导出的漫画，右侧按钮作用于勾选项"))
+            .child(
+                div().h_flex().gap_2()
+                    .child(
+                        Button::new("downloaded-refresh")
+                            .label("刷新库存")
+                            .on_click(cx.listener(|this, _, _, cx| this.load_downloaded(cx))),
+                    )
+                    .child(
+                        Button::new("downloaded-update")
+                            .label("更新已下载漫画")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.run_core_async(
+                                    cx,
+                                    |core| {
+                                        picadowner_core::service::update_downloaded_comics(core)
+                                    },
+                                    "已开始更新库存",
+                                )
+                            })),
+                    ),
+            )
+            .child(
+                div().h_flex().gap_2()
+                    .child(
+                        Button::new("export-cbz-checked")
+                            .primary()
+                            .label("导出cbz")
+                            .on_click(cx.listener(|this, _, _, cx| this.export_checked(cx, true))),
+                    )
+                    .child(
+                        Button::new("export-pdf-checked")
+                            .primary()
+                            .label("导出pdf")
+                            .on_click(cx.listener(|this, _, _, cx| this.export_checked(cx, false))),
+                    ),
+            )
+            .children(rows)
+    }
+
+    fn render_progresses(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let items: Vec<ProgressItem> = self.state.read(cx).progresses.clone();
+        let tab = self.state.read(cx).progress_tab;
+        let batch = self.state.read(cx).batch_status.clone();
+        let filtered = items
+            .into_iter()
+            .filter(|item| match tab {
+                0 => !matches!(
+                    item.state,
+                    DownloadTaskState::Completed | DownloadTaskState::Cancelled
+                ),
+                1 => item.state == DownloadTaskState::Completed,
+                _ => false,
+            })
+            .collect::<Vec<_>>();
+
+        let mut rows = Vec::new();
+        for item in filtered {
+            let id = item.chapter_id.clone();
+            let ratio = if item.total == 0 {
+                0.0_f32
+            } else {
+                item.downloaded as f32 / item.total as f32
+            };
+            let percent = (ratio * 100.0).round() as u32;
+            let pause_id = id.clone();
+            let resume_id = id.clone();
+            let cancel_id = id.clone();
+            rows.push(
+                div().v_flex().gap_1().child(
+                    Label::new(format!(
+                        "{} - {} [{}] {}% ({}/{}){}",
+                        item.comic_title,
+                        item.chapter_title,
+                        state_label(item.state),
+                        percent,
+                        item.downloaded,
+                        item.total,
+                        if item.sleeping_sec > 0 {
+                            format!(" 将在{}秒后继续下载", item.sleeping_sec)
+                        } else {
+                            String::new()
+                        }
+                    ))
+                    .id(format!("progress-label-{}", id))
+                    .w_full()
+                    .line_clamp(1),
+                )
+                .child(
+                    div().h(px(6.)).w_full().bg(cx.theme().muted).child(
+                        div().h_full().w(px((ratio * 240.0).max(0.0))).bg(cx.theme().primary),
+                    ),
+                )
+                .child(
+                    div().h_flex().gap_2()
+                        .child(Button::new(format!("pause-{}", pause_id)).label("暂停").on_click(cx.listener(move |this, _, _, cx| {
+                            let state = this.state.clone();
+                            let core = state.read(cx).core();
+                            let result = picadowner_core::service::pause_download_task(core, pause_id.clone());
+                            let _ = state.update(cx, |s, cx| match result {
+                                Ok(()) => s.set_status("已暂停", cx),
+                                Err(err) => s.set_error("暂停失败", err.err_message, cx),
+                            });
+                        })))
+                        .child(Button::new(format!("resume-{}", resume_id)).label("继续").on_click(cx.listener(move |this, _, _, cx| {
+                            let state = this.state.clone();
+                            let core = state.read(cx).core();
+                            let result = picadowner_core::service::resume_download_task(core, resume_id.clone());
+                            let _ = state.update(cx, |s, cx| match result {
+                                Ok(()) => s.set_status("已继续", cx),
+                                Err(err) => s.set_error("继续失败", err.err_message, cx),
+                            });
+                        })))
+                        .child(Button::new(format!("cancel-{}", cancel_id)).label("取消").on_click(cx.listener(move |this, _, _, cx| {
+                            let state = this.state.clone();
+                            let core = state.read(cx).core();
+                            let result = picadowner_core::service::cancel_download_task(core, cancel_id.clone());
+                            let _ = state.update(cx, |s, cx| match result {
+                                Ok(()) => s.set_status("已取消", cx),
+                                Err(err) => s.set_error("取消失败", err.err_message, cx),
+                            });
+                        }))),
+                ),
+            );
+        }
+
+        div()
+            .v_flex()
+            .gap_2()
+            .p_2()
+            .overflow_y_scrollbar()
+            .when(tab == 2, |this| this.child(Label::new(batch)))
+            .children(rows)
+    }
+}
+
+impl Render for RootView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (status, error, speed, profile, token_input, download_input, tab, progress_tab) = {
+            let state = self.state.read(cx);
+            (
+                state.status.clone(),
+                state.error.clone(),
+                state.speed.clone(),
+                state.profile.clone(),
+                state.token_input.clone(),
+                state.config_download_dir.clone(),
+                state.tab,
+                state.progress_tab,
+            )
+        };
+
+        let mut identity = Vec::new();
+        if let Some(profile) = &profile {
+            let initial = profile.name.chars().next().unwrap_or('?').to_string();
+            identity.push(
+                img(avatar_url(profile))
+                    .id("user-avatar")
+                    .size(px(32.))
+                    .rounded_full_style(cx)
+                    .with_fallback(move || {
+                        div()
+                            .size_full()
+                            .rounded(px(16.))
+                            .child(initial.clone())
+                            .into_any_element()
+                    })
+                    .into_any_element(),
+            );
+            identity.push(Label::new(profile.name.clone()).into_any_element());
+        } else {
+            identity.push(Label::new("未登录").into_any_element());
+        }
+
+        div()
+            .size_full()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .flex()
+            .flex_col()
+            .child(
+                div().h_flex().gap_2().p_2()
+                    .child(Label::new("Authorization"))
+                    .child(Input::new(&token_input).w(px(360.)))
+                    .child(Button::new("apply-token").label("应用").on_click(cx.listener(|this, _, _, cx| this.apply_token(cx))))
+                    .child(Button::new("login").label("登录").on_click(cx.listener(|this, _, window, cx| this.open_login(window, cx))))
+                    .child(div().h_flex().gap_2().ml_auto().children(identity)),
+            )
+            .child(
+                div().h_flex().gap_2().px_2().child(Label::new(status)).child(
+                    error.map(|e| Label::new(e)).unwrap_or_else(|| Label::new("")),
+                ),
+            )
+            .child(
+                div().flex().flex_1().min_h_0()
+                    .child(
+                        div().flex_1().min_w_0().flex().flex_col()
+                            .child(
+                                TabBar::new("main-tabs")
+                                    .selected_index(tab)
+                                    .on_click(cx.listener(|this, index: &usize, _, cx| this.set_tab(*index, cx)))
+                                    .children(TABS.iter().map(|name| Tab::new().label(*name))),
+                            )
+                            .child(
+                                div().flex_1().min_h_0().overflow_hidden().child(match tab {
+                                    0 => self.render_search(cx).into_any_element(),
+                                    1 => self.render_favorite(cx).into_any_element(),
+                                    2 => self.render_rank(cx).into_any_element(),
+                                    3 => self.render_downloaded(cx).into_any_element(),
+                                    _ => self.render_chapter(cx),
+                                }),
+                            ),
+                    )
+                    .child(
+                        div().flex_1().min_w_0().flex().flex_col()
+                            .child(
+                                div().h_flex().gap_2().p_2()
+                                    .child(Label::new("下载列表"))
+                                    .child(Label::new(format!("下载速度: {speed}")).ml_auto())
+                                    .child(Button::new("logs").label("日志").on_click(cx.listener(|this, _, window, cx| this.open_logs(window, cx))))
+                                    .child(Button::new("config").label("配置").on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))))
+                                    .child(Button::new("about").label("关于").on_click(cx.listener(|this, _, window, cx| this.open_about(window, cx)))),
+                            )
+                            .child(
+                                div().h_flex().gap_2().px_2()
+                                    .child(Label::new("下载目录"))
+                                    .child(Input::new(&download_input).flex_1())
+                                    .child({
+                                        let input = download_input.clone();
+                                        Button::new("pick-main-download-dir").label("选择").on_click(cx.listener(move |_, _, window, cx| {
+                                            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                                                set_input_value(&input, dir.display().to_string(), window, cx);
+                                            }
+                                        }))
+                                    })
+                                    .child({
+                                        let input = download_input.clone();
+                                        Button::new("open-main-download-dir").label("打开").on_click(cx.listener(move |this, _, _, cx| {
+                                            let dir = input.read(cx).value().to_string();
+                                            this.run_core_sync(cx, move |core| {
+                                                picadowner_core::service::show_path_in_file_manager(core, &dir)
+                                            }, "已打开下载目录");
+                                        }))
+                                    }),
+                            )
+                            .child(
+                                TabBar::new("progress-tabs")
+                                    .selected_index(progress_tab)
+                                    .on_click(cx.listener(|this, index: &usize, _, cx| this.set_progress_tab(*index, cx)))
+                                    .children(PROGRESS_TABS.iter().map(|name| Tab::new().label(*name))),
+                            )
+                            .child(div().flex_1().min_h_0().overflow_hidden().child(self.render_progresses(cx))),
+                    ),
+            )
+    }
+}

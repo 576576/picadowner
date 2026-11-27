@@ -1,0 +1,269 @@
+use gpui_kit::component::input::InputState;
+use gpui_kit::{App, AppContext as _, Context, Entity, Window};
+use picadowner_core::config::{Config, ProxyMode, ThemePref};
+use picadowner_core::context::AppContext;
+use picadowner_core::download_manager::DownloadTaskState;
+use picadowner_core::events::{CoreEvent, DownloadTaskEvent, LogEvent};
+use picadowner_core::responses::UserProfileDetailRespData;
+use picadowner_core::types::{
+    Comic, DownloadFormat, GetFavoriteResult, GetRankResult, SearchResult,
+};
+use tokio::sync::mpsc::UnboundedReceiver;
+
+#[derive(Debug, Clone)]
+pub struct ProgressItem {
+    pub chapter_id: String,
+    pub comic_title: String,
+    pub chapter_title: String,
+    pub state: DownloadTaskState,
+    pub downloaded: u32,
+    pub total: u32,
+    pub sleeping_sec: u64,
+}
+
+/// 替代旧 Vue 项目里的 Pinia store：所有跨页面状态都在这里，core 事件只更新本实体。
+pub struct AppState {
+    pub core: AppContext,
+    pub config: Config,
+    pub theme_pref: ThemePref,
+    pub profile: Option<UserProfileDetailRespData>,
+    pub tab: usize,
+    pub progress_tab: usize,
+    pub search_sort: usize,
+    pub favorite_sort: usize,
+    pub rank_type: usize,
+    pub search: Option<SearchResult>,
+    pub favorite: Option<GetFavoriteResult>,
+    pub rank: Option<GetRankResult>,
+    pub downloaded: Vec<Comic>,
+    pub picked: Option<Comic>,
+    pub checked_chapters: Vec<String>,
+    pub checked_downloaded: Vec<String>,
+    pub progresses: Vec<ProgressItem>,
+    pub logs: Vec<LogEvent>,
+    pub speed: String,
+    pub batch_status: String,
+    pub status: String,
+    pub error: Option<String>,
+    pub keyword: Entity<InputState>,
+    pub comic_id_input: Entity<InputState>,
+    pub token_input: Entity<InputState>,
+    pub login_email: Entity<InputState>,
+    pub login_password: Entity<InputState>,
+    pub config_download_dir: Entity<InputState>,
+    pub config_export_dir: Entity<InputState>,
+    pub config_chapter_concurrency: Entity<InputState>,
+    pub config_img_concurrency: Entity<InputState>,
+    pub config_dir_fmt: Entity<InputState>,
+    pub config_proxy_host: Entity<InputState>,
+    pub config_proxy_port: Entity<InputState>,
+    pub config_chapter_interval: Entity<InputState>,
+    pub config_img_interval: Entity<InputState>,
+    pub config_favorite_interval: Entity<InputState>,
+    pub config_update_interval: Entity<InputState>,
+    pub config_download_format: DownloadFormat,
+    pub config_proxy_mode: ProxyMode,
+    pub config_enable_file_logger: bool,
+    pub config_should_download_cover: bool,
+}
+
+impl AppState {
+    pub fn new(window: &mut Window, cx: &mut App) -> anyhow::Result<(Self, UnboundedReceiver<CoreEvent>)> {
+        let (core, receiver) = AppContext::new()?;
+        let config = core.config().get();
+        let theme_pref = config.theme_mode;
+        picadowner_core::logger::init(&core)?;
+
+        let keyword = cx.new(|cx| InputState::new(window, cx).placeholder("搜索漫画..."));
+        let comic_id_input = cx.new(|cx| InputState::new(window, cx).placeholder("漫画ID"));
+        let token_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("手动输入或点击右侧的按钮登录")
+                .default_value(config.token.clone())
+        });
+        let login_email = cx.new(|cx| InputState::new(window, cx).placeholder("邮箱"));
+        let login_password = cx
+            .new(|cx| InputState::new(window, cx).placeholder("密码").masked(true));
+        let config_download_dir = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("下载目录")
+                .default_value(config.download_dir.display().to_string())
+        });
+        let config_export_dir = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("导出目录")
+                .default_value(config.export_dir.display().to_string())
+        });
+        let config_chapter_concurrency = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("章节并发数")
+                .default_value(config.chapter_concurrency.to_string())
+        });
+        let config_img_concurrency = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("图片并发数")
+                .default_value(config.img_concurrency.to_string())
+        });
+        let config_dir_fmt = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("下载目录格式")
+                .default_value(config.dir_fmt.clone())
+        });
+        let config_proxy_host = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("代理主机")
+                .default_value(config.proxy_host.clone())
+        });
+        let config_proxy_port = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("代理端口")
+                .default_value(config.proxy_port.to_string())
+        });
+        let config_chapter_interval = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("章节休息秒数")
+                .default_value(config.chapter_download_interval_sec.to_string())
+        });
+        let config_img_interval = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("图片休息秒数")
+                .default_value(config.img_download_interval_sec.to_string())
+        });
+        let config_favorite_interval = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("收藏夹休息秒数")
+                .default_value(config.download_all_favorites_interval_sec.to_string())
+        });
+        let config_update_interval = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("更新库存休息秒数")
+                .default_value(config.update_downloaded_comics_interval_sec.to_string())
+        });
+
+        Ok((
+            Self {
+                core,
+                config: config.clone(),
+                theme_pref,
+                profile: None,
+                tab: 0,
+                progress_tab: 0,
+                search_sort: 0,
+                favorite_sort: 0,
+                rank_type: 1,
+                search: None,
+                favorite: None,
+                rank: None,
+                downloaded: Vec::new(),
+                picked: None,
+                checked_chapters: Vec::new(),
+                checked_downloaded: Vec::new(),
+                progresses: Vec::new(),
+                logs: Vec::new(),
+                speed: "0.00MB/s".to_string(),
+                batch_status: String::new(),
+                status: "就绪".to_string(),
+                error: None,
+                keyword,
+                comic_id_input,
+                token_input,
+                login_email,
+                login_password,
+                config_download_dir,
+                config_export_dir,
+                config_chapter_concurrency,
+                config_img_concurrency,
+                config_dir_fmt,
+                config_proxy_host,
+                config_proxy_port,
+                config_chapter_interval,
+                config_img_interval,
+                config_favorite_interval,
+                config_update_interval,
+                config_download_format: config.download_format,
+                config_proxy_mode: config.proxy_mode,
+                config_enable_file_logger: config.enable_file_logger,
+                config_should_download_cover: config.should_download_cover,
+            },
+            receiver,
+        ))
+    }
+
+    pub fn core(&self) -> AppContext {
+        self.core.clone()
+    }
+
+    pub fn set_status(&mut self, status: impl Into<String>, cx: &mut Context<Self>) {
+        self.status = status.into();
+        self.error = None;
+        cx.notify();
+    }
+
+    pub fn set_error(&mut self, title: &str, err: impl std::fmt::Display, cx: &mut Context<Self>) {
+        self.error = Some(format!("{title}: {err}"));
+        cx.notify();
+    }
+
+    pub fn apply_event(&mut self, event: CoreEvent, cx: &mut Context<Self>) {
+        match event {
+            CoreEvent::DownloadSpeed(e) => self.speed = e.speed,
+            CoreEvent::DownloadSleeping(e) => {
+                if let Some(item) = self.progresses.iter_mut().find(|p| p.chapter_id == e.id) {
+                    item.sleeping_sec = e.remaining_sec;
+                }
+            }
+            CoreEvent::DownloadTask(DownloadTaskEvent::Create {
+                state,
+                comic,
+                chapter_info,
+                downloaded_img_count,
+                total_img_count,
+            }) => {
+                self.progresses.retain(|p| p.chapter_id != chapter_info.chapter_id);
+                self.progresses.push(ProgressItem {
+                    chapter_id: chapter_info.chapter_id.clone(),
+                    comic_title: comic.title.clone(),
+                    chapter_title: chapter_info.chapter_title.clone(),
+                    state,
+                    downloaded: downloaded_img_count,
+                    total: total_img_count,
+                    sleeping_sec: 0,
+                });
+            }
+            CoreEvent::DownloadTask(DownloadTaskEvent::Update {
+                chapter_id,
+                state,
+                downloaded_img_count,
+                total_img_count,
+            }) => {
+                if let Some(item) = self.progresses.iter_mut().find(|p| p.chapter_id == chapter_id) {
+                    item.state = state;
+                    item.downloaded = downloaded_img_count;
+                    item.total = total_img_count;
+                    if state == DownloadTaskState::Completed {
+                        item.sleeping_sec = 0;
+                    }
+                }
+            }
+            CoreEvent::Log(log) => {
+                self.logs.push(log);
+                if self.logs.len() > 1000 {
+                    self.logs.remove(0);
+                }
+            }
+            CoreEvent::ExportCbz(e) => {
+                self.batch_status = format!("CBZ 导出事件: {e:?}");
+            }
+            CoreEvent::ExportPdf(e) => {
+                self.batch_status = format!("PDF 导出事件: {e:?}");
+            }
+            CoreEvent::DownloadAllFavorites(e) => {
+                self.batch_status = format!("下载收藏夹: {e:?}");
+            }
+            CoreEvent::UpdateDownloadedComics(e) => {
+                self.batch_status = format!("更新库存: {e:?}");
+            }
+        }
+        cx.notify();
+    }
+}
