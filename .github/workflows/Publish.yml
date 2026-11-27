@@ -35,16 +35,20 @@ jobs:
         run: choco install nsis -y --no-progress
       - name: Build release
         run: cargo build --release -p picadowner-app
+      - name: Stage dist
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist, artifacts | Out-Null
+          Copy-Item target/release/picadowner.exe dist/picadowner.exe
       - name: Create installer
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path artifacts | Out-Null
           makensis /DVERSION=${{ env.VERSION }} installer/windows/nsis/picadowner.nsi
-          Move-Item "picadowner_${{ env.VERSION }}_windows_x64.exe" "artifacts/picadowner_${{ env.VERSION }}_windows_x64.exe"
+          Move-Item "dist/picadowner_${{ env.VERSION }}_windows_x64.exe" "artifacts/picadowner_${{ env.VERSION }}_windows_x64.exe"
       - name: Zip portable
         shell: pwsh
         run: |
-          Compress-Archive -Path target/release/picadowner.exe -DestinationPath "artifacts/picadowner_${{ env.VERSION }}_windows_x64_portable.zip"
+          Compress-Archive -Path dist/picadowner.exe -DestinationPath "artifacts/picadowner_${{ env.VERSION }}_windows_x64_portable.zip"
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -68,8 +72,9 @@ jobs:
         run: cargo build --release -p picadowner-app
       - name: Package portable
         run: |
-          mkdir -p artifacts
-          tar -czf "artifacts/picadowner_${VERSION}_linux_amd64_portable.tar.gz" -C target/release picadowner
+          mkdir -p dist artifacts
+          cp target/release/picadowner dist/picadowner
+          tar -czf "artifacts/picadowner_${VERSION}_linux_amd64_portable.tar.gz" -C dist picadowner
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -95,8 +100,9 @@ jobs:
         run: cargo build --release -p picadowner-app --target ${{ matrix.arch }}-apple-darwin
       - name: Package dmg
         run: |
-          mkdir -p artifacts dmgroot/picadowner.app/Contents/MacOS
-          cp "target/${{ matrix.arch }}-apple-darwin/release/picadowner" dmgroot/picadowner.app/Contents/MacOS/
+          mkdir -p dist artifacts dmgroot/picadowner.app/Contents/MacOS
+          cp "target/${{ matrix.arch }}-apple-darwin/release/picadowner" dist/picadowner
+          cp dist/picadowner dmgroot/picadowner.app/Contents/MacOS/
           hdiutil create -volname picadowner -srcfolder dmgroot -ov -format UDZO "artifacts/picadowner_${VERSION}_macos_${{ matrix.arch }}.dmg"
       - name: Upload artifacts
         uses: actions/upload-artifact@v4

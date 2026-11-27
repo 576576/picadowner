@@ -65,9 +65,12 @@ cd picacomic-downloader
 
 ```bash
 cargo build --release -p picadowner-app
+mkdir -p dist
+cp target/release/picadowner dist/
 ```
 
-产物在 `target/release/picadowner`（Windows 为 `target/release/picadowner.exe`）。
+Windows 下把 `cp` 换成 `copy target\release\picadowner.exe dist\`。  
+最终可执行文件在 `dist/picadowner`（Windows 为 `dist/picadowner.exe`）。
 
 #### 3. 运行
 

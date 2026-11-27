@@ -9,7 +9,7 @@
 !endif
 
 Name "${APP_NAME} ${VERSION}"
-OutFile "..\..\..\picadowner_${VERSION}_windows_x64.exe"
+OutFile "..\..\..\dist\picadowner_${VERSION}_windows_x64.exe"
 InstallDir "$PROGRAMFILES64\${APP_NAME}"
 InstallDirRegKey HKLM "Software\${APP_NAME}" "InstallDir"
 RequestExecutionLevel admin
@@ -28,7 +28,7 @@ SetCompressor /SOLID lzma
 
 Section "Install"
   SetOutPath "$INSTDIR"
-  File "..\..\..\target\release\picadowner.exe"
+  File "..\..\..\dist\picadowner.exe"
   File "..\..\..\LICENSE"
   CreateDirectory "$SMPROGRAMS\${APP_NAME}"
   CreateShortcut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\picadowner.exe"
