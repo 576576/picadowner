@@ -257,6 +257,15 @@ pub async fn download_comic(app: AppContext, comic_id: String) -> CommandResult<
 }
 
 #[allow(clippy::needless_pass_by_value)]
+/// 在文件管理器中显示配置文件所在目录（旧版设置对话框的"打开配置目录"）。
+pub fn show_config_in_file_manager(app: AppContext) -> CommandResult<()> {
+    let path = app.paths().config_path();
+    opener::reveal(&path)
+        .context(format!("打开配置目录`{}`失败", path.display()))
+        .map_err(|err| CommandError::from("打开配置目录失败", err))?;
+    Ok(())
+}
+
 pub fn show_path_in_file_manager(_app: AppContext, path: &str) -> CommandResult<()> {
     opener::reveal(path)
         .context(format!("在文件管理器中打开`{path}`失败"))

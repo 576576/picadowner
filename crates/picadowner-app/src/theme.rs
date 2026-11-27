@@ -25,8 +25,10 @@ fn apply_pink_palette(cx: &mut App) {
         // accent 用于选中态、Tab 高亮与链接等，跟随主色。
         colors.accent = pink(0xDB547C);
         colors.accent_foreground = pink(0xFFFFFF);
-        colors.tab_active = pink(0xDB547C);
-        colors.tab_active_foreground = pink(0xFFFFFF);
+        // 旧版 Tauri：选中页签文字是粉色 (#DB547C)，悬停是浅粉 (#E87D9A)。
+        // gpui-component 的 selected/hovered 都用 tab_active_foreground，取粉色。
+        colors.tab_active = pink(0xFFDAE9);
+        colors.tab_active_foreground = pink(0xDB547C);
         colors.list_active = pink(0xFFDAE9);
         colors.list_active_border = pink(0xDB547C);
         colors.selection = pink(0xFFDAE9);

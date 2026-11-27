@@ -9,8 +9,11 @@ use gpui_kit::component::{
     checkbox::Checkbox,
     input::{Input, InputState},
     label::Label,
-    tab::{Tab, TabBar},
-    scroll::ScrollableElement, ActiveTheme as _, Disableable, ThemeStyled, WindowExt,
+    pagination::Pagination,
+    tab::{Tab, TabBar, TabVariant},
+    scroll::ScrollableElement,
+    switch::Switch,
+    ActiveTheme as _, Disableable, ThemeStyled, WindowExt,
 };
 use gpui_kit::component::notification::Notification;
 use gpui_kit::assets::IconName;
@@ -69,15 +72,6 @@ fn set_input_value(input: &Entity<InputState>, value: String, window: &mut Windo
     input.update(cx, |state, cx| state.set_value(value, window, cx));
 }
 
-fn settings_input_row(label: &'static str, input: &Entity<InputState>) -> AnyElement {
-    div()
-        .h_flex()
-        .gap_2()
-        .child(Label::new(label).id(format!("settings-label-{label}")).w(px(170.)))
-        .child(Input::new(input).flex_1())
-        .into_any_element()
-}
-
 fn settings_input_row2(
     label1: &'static str,
     input1: &Entity<InputState>,
@@ -86,11 +80,47 @@ fn settings_input_row2(
 ) -> AnyElement {
     div()
         .h_flex()
-        .gap_2()
-        .child(Label::new(label1).id(format!("settings-label-{label1}")).w(px(170.)))
+        .gap_1()
+        .child(Label::new(label1).id(format!("settings-label-{label1}")).w(px(120.)))
         .child(Input::new(input1).flex_1())
-        .child(Label::new(label2).id(format!("settings-label-{label2}")).w(px(170.)))
+        .child(Label::new(label2).id(format!("settings-label-{label2}")).w(px(120.)))
         .child(Input::new(input2).flex_1())
+        .into_any_element()
+}
+
+/// 单行：标签 + 输入框 + 单位（单位紧跟输入框，如旧版 n-input-group-label）。
+fn settings_input_row_unit(
+    label: &'static str,
+    input: &Entity<InputState>,
+    unit: &'static str,
+) -> AnyElement {
+    div()
+        .h_flex()
+        .gap_1()
+        .items_center()
+        .child(Label::new(label).id(format!("settings-label-{label}")).w(px(300.)))
+        .child(Input::new(input).w(px(90.)))
+        .child(Label::new(unit).id(format!("settings-unit-{label}")))
+        .into_any_element()
+}
+
+/// 双行：标签1 + 输入框1 + 标签2 + 输入框2 + 单位。
+fn settings_input_row2_unit(
+    label1: &'static str,
+    input1: &Entity<InputState>,
+    label2: &'static str,
+    input2: &Entity<InputState>,
+    unit: &'static str,
+) -> AnyElement {
+    div()
+        .h_flex()
+        .gap_1()
+        .items_center()
+        .child(Label::new(label1).id(format!("settings-label-{label1}")).w(px(100.)))
+        .child(Input::new(input1).w(px(60.)))
+        .child(Label::new(label2).id(format!("settings-label-{label2}")).w(px(190.)))
+        .child(Input::new(input2).w(px(60.)))
+        .child(Label::new(unit).id(format!("settings-unit-{label2}")))
         .into_any_element()
 }
 
@@ -166,6 +196,16 @@ impl RootView {
     fn set_search_sort(&mut self, index: usize, cx: &mut Context<Self>) {
         self.state.update(cx, |s, cx| {
             s.search_sort = index;
+            s.search_page = 1;
+            cx.notify();
+        });
+        self.search(cx);
+    }
+
+    /// 搜索翻页：更新页码后重新请求。
+    fn set_search_page(&mut self, page: usize, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            s.search_page = page as i64;
             cx.notify();
         });
         self.search(cx);
@@ -174,9 +214,27 @@ impl RootView {
     fn set_favorite_sort(&mut self, index: usize, cx: &mut Context<Self>) {
         self.state.update(cx, |s, cx| {
             s.favorite_sort = index;
+            s.favorite_page = 1;
             cx.notify();
         });
         self.load_favorite(cx);
+    }
+
+    /// 收藏夹翻页：更新页码后重新请求。
+    fn set_favorite_page(&mut self, page: usize, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            s.favorite_page = page as i64;
+            cx.notify();
+        });
+        self.load_favorite(cx);
+    }
+
+    /// 本地库存翻页（Tauri 版在前端按 20 条分页）。
+    fn set_downloaded_page(&mut self, page: usize, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            s.downloaded_page = page;
+            cx.notify();
+        });
     }
 
     fn set_rank_type(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -201,8 +259,9 @@ impl RootView {
         let core = state.read(cx).core();
         let keyword = state.read(cx).keyword.read(cx).value().to_string();
         let sort = search_sort(state.read(cx).search_sort);
+        let page = state.read(cx).search_page;
         cx.spawn(async move |_, cx| {
-            let result = picadowner_core::service::search_comic(core, keyword, sort, 1, Vec::new())
+            let result = picadowner_core::service::search_comic(core, keyword, sort, page as i32, Vec::new())
             .await;
             let _ = state.update(cx, |s, cx| match result {
                 Ok(v) => {
@@ -219,8 +278,9 @@ impl RootView {
         let state = self.state.clone();
         let core = state.read(cx).core();
         let sort = favorite_sort(state.read(cx).favorite_sort);
+        let page = state.read(cx).favorite_page;
         cx.spawn(async move |_, cx| {
-            let result = picadowner_core::service::get_favorite(core, sort, 1).await;
+            let result = picadowner_core::service::get_favorite(core, sort, page).await;
             let _ = state.update(cx, |s, cx| match result {
                 Ok(v) => {
                     s.favorite = Some(v);
@@ -256,6 +316,7 @@ impl RootView {
             let comics = picadowner_core::service::get_downloaded_comics(core);
             let _ = state.update(cx, |s, cx| {
                 s.downloaded = comics;
+                s.downloaded_page = 1;
                 s.set_status("本地库存已刷新", cx);
             });
         })
@@ -385,6 +446,30 @@ impl RootView {
 
         window.open_dialog(cx, move |dialog, _window, cx| {
             let state = state.clone();
+            // 与旧 Tauri 版一致：没有保存/取消按钮，任何修改都立即落盘。
+            // 监听所有配置输入框，触发 persist_config。
+            let persist_inputs = [
+                state.read(cx).config_download_dir.clone(),
+                state.read(cx).config_export_dir.clone(),
+                state.read(cx).config_chapter_concurrency.clone(),
+                state.read(cx).config_img_concurrency.clone(),
+                state.read(cx).config_dir_fmt.clone(),
+                state.read(cx).config_proxy_host.clone(),
+                state.read(cx).config_proxy_port.clone(),
+                state.read(cx).config_chapter_interval.clone(),
+                state.read(cx).config_img_interval.clone(),
+                state.read(cx).config_favorite_interval.clone(),
+                state.read(cx).config_update_interval.clone(),
+            ];
+            for input in &persist_inputs {
+                let s = state.clone();
+                let input = input.clone();
+                cx.observe(&input, move |_, cx| {
+                    s.update(cx, |st, cx| st.persist_config(cx));
+                })
+                .detach();
+            }
+
             let download_input = state.read(cx).config_download_dir.clone();
             let export_input = state.read(cx).config_export_dir.clone();
             let chapter_input = state.read(cx).config_chapter_concurrency.clone();
@@ -399,15 +484,14 @@ impl RootView {
             let pref = state.read(cx).theme_pref;
             let download_format = state.read(cx).config_download_format;
             let proxy_mode = state.read(cx).config_proxy_mode;
-            let file_logger = state.read(cx).config_enable_file_logger;
             let download_cover = state.read(cx).config_should_download_cover;
 
             let mut format_buttons = Vec::new();
-            for (index, (label, value)) in [
-                ("jpg", DownloadFormat::Jpeg),
-                ("png", DownloadFormat::Png),
-                ("webp", DownloadFormat::Webp),
-                ("原始格式", DownloadFormat::Original),
+            for (index, (label, value, tip)) in [
+                ("jpg", DownloadFormat::Jpeg, "原图不为 jpg 时，会自动转换为 jpg"),
+                ("png", DownloadFormat::Png, "原图不为 png 时，会自动转换为 png"),
+                ("webp", DownloadFormat::Webp, "原图不为 webp 时，会自动转换为 webp"),
+                ("原始格式", DownloadFormat::Original, "保持原图格式，不做任何转换；不支持断点续传"),
             ]
             .into_iter()
             .enumerate()
@@ -416,11 +500,12 @@ impl RootView {
                 format_buttons.push(
                     Button::new(format!("download-format-{index}"))
                         .label(label)
+                        .tooltip(tip)
                         .selected(download_format == value)
                         .on_click(move |_, _, cx| {
                             state.update(cx, |s, cx| {
                                 s.config_download_format = value;
-                                cx.notify();
+                                s.persist_config(cx);
                             });
                         }),
                 );
@@ -443,51 +528,54 @@ impl RootView {
                         .on_click(move |_, _, cx| {
                             state.update(cx, |s, cx| {
                                 s.config_proxy_mode = value;
-                                cx.notify();
+                                s.persist_config(cx);
                             });
                         }),
                 );
             }
 
-            dialog.title("配置").width(px(640.)).child(
-                div().v_flex().gap_2()
-                    // 下载格式（与旧版一致，放在最前）
+            // 目录格式的悬停说明，对齐旧版 SettingsDialog.vue 的 n-tooltip。
+            let dir_fmt_tip = "用 / 分隔目录层级；至少两层（倒数第二层存漫画元数据，最后一层存章节元数据）。\n可用字段：comic_id 漫画ID、chapter_id 章节ID、comic_title 漫画标题、chapter_title 章节标题、author 作者、order 章节序号。\n示例：{author}/[{author}] {comic_title}({comic_id})/{order} - {chapter_title}";
+
+            let state_cover = state.clone();
+            let state_config_dir = state.clone();
+
+            dialog.title("配置").width(px(560.)).child(
+                div().v_flex().gap_1()
                     .child(Label::new("下载格式").id("settings-section-format"))
                     .child(div().h_flex().gap_1().children(format_buttons))
-                    // 下载速度：每组输入都带标签，不再是一排裸输入框
-                    .child(Label::new("下载速度").id("settings-section-speed").mt(px(8.)))
-                    .child(settings_input_row2(
-                        "章节并发数",
-                        &chapter_input,
-                        "每章节休息(秒)",
-                        &chapter_interval_input,
+                    .child(Label::new("下载速度").id("settings-section-speed").mt(px(6.)))
+                    // 单位放在输入框后面，不再写进标签括号里。
+                    .child(settings_input_row2_unit(
+                        "章节并发数", &chapter_input,
+                        "每个章节下载完成后休息", &chapter_interval_input, "秒",
                     ))
-                    .child(settings_input_row2(
-                        "图片并发数",
-                        &img_input,
-                        "每图片休息(秒)",
-                        &img_interval_input,
+                    .child(settings_input_row2_unit(
+                        "图片并发数", &img_input,
+                        "每张图片下载完成后休息", &img_interval_input, "秒",
                     ))
-                    .child(settings_input_row("收藏夹休息(秒)", &favorite_interval_input))
-                    .child(settings_input_row("库存更新休息(秒)", &update_interval_input))
-                    // 代理
-                    .child(Label::new("代理类型").id("settings-section-proxy").mt(px(8.)))
+                    .child(settings_input_row_unit(
+                        "下载整个收藏夹时，每处理完一个收藏夹中的漫画后休息",
+                        &favorite_interval_input, "秒",
+                    ))
+                    .child(settings_input_row_unit(
+                        "更新库存时，每处理完一个已下载的漫画后休息",
+                        &update_interval_input, "秒",
+                    ))
+                    .child(Label::new("代理类型").id("settings-section-proxy").mt(px(6.)))
                     .child(div().h_flex().gap_1().children(proxy_buttons))
                     .child(settings_input_row2(
-                        "代理主机",
-                        &proxy_host_input,
-                        "代理端口",
-                        &proxy_port_input,
+                        "代理主机", &proxy_host_input,
+                        "代理端口", &proxy_port_input,
                     ))
-                    // 目录
-                    .child(Label::new("目录").id("settings-section-dirs").mt(px(8.)))
+                    .child(Label::new("目录").id("settings-section-dirs").mt(px(6.)))
                     .child(
-                        div().h_flex().gap_2()
-                            .child(Label::new("下载目录").id("settings-label-download-dir").w(px(170.)))
+                        div().h_flex().gap_1().items_center()
+                            .child(Label::new("下载目录").id("settings-label-download-dir").w(px(90.)))
                             .child(Input::new(&download_input).flex_1())
                             .child({
                                 let input = download_input.clone();
-                                Button::new("pick-download-dir").icon(IconName::Folder).label("选择").on_click(move |_, window, cx| {
+                                Button::new("pick-download-dir").compact().icon(IconName::Folder).tooltip("选择下载目录").on_click(move |_, window, cx| {
                                     if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                                         set_input_value(&input, dir.display().to_string(), window, cx);
                                     }
@@ -495,53 +583,51 @@ impl RootView {
                             }),
                     )
                     .child(
-                        div().h_flex().gap_2()
-                            .child(Label::new("导出目录").id("settings-label-export-dir").w(px(170.)))
+                        div().h_flex().gap_1().items_center()
+                            .child(Label::new("导出目录").id("settings-label-export-dir").w(px(90.)))
                             .child(Input::new(&export_input).flex_1())
                             .child({
                                 let input = export_input.clone();
-                                Button::new("pick-export-dir").icon(IconName::Folder).label("选择").on_click(move |_, window, cx| {
+                                Button::new("pick-export-dir").compact().icon(IconName::Folder).tooltip("选择导出目录").on_click(move |_, window, cx| {
                                     if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                                         set_input_value(&input, dir.display().to_string(), window, cx);
                                     }
                                 })
                             }),
                     )
-                    .child(Label::new("下载目录格式").id("settings-section-dirfmt").mt(px(8.)))
-                    .child(Input::new(&dir_fmt_input).w_full())
-                    // 其他
-                    .child(Label::new("其他").id("settings-section-other").mt(px(8.)))
                     .child(
-                        div().h_flex().gap_2()
-                            .child(Button::new("enable-file-logger").label("输出文件日志").selected(file_logger).on_click({
-                                let state = state.clone();
-                                move |_, _, cx| {
-                                    state.update(cx, |s, cx| {
-                                        s.config_enable_file_logger = !s.config_enable_file_logger;
-                                        cx.notify();
-                                    });
-                                }
-                            }))
-                            .child(Button::new("download-cover").label("下载封面").selected(download_cover).on_click({
-                                let state = state.clone();
-                                move |_, _, cx| {
-                                    state.update(cx, |s, cx| {
-                                        s.config_should_download_cover = !s.config_should_download_cover;
-                                        cx.notify();
-                                    });
-                                }
-                            })),
+                        div().h_flex().gap_1().items_center().mt(px(6.))
+                            .child(Label::new("下载目录格式").id("settings-section-dirfmt"))
+                            .child(
+                                Button::new("dir-fmt-help")
+                                    .compact()
+                                    .icon(IconName::CircleQuestionMark)
+                                    .tooltip(dir_fmt_tip),
+                            ),
                     )
-                    // 外观主题（GPUI 版新增）
-                    .child(Label::new("外观").id("settings-section-theme").mt(px(8.)))
+                    .child(Input::new(&dir_fmt_input).w_full())
+                    .child(Label::new("其他").id("settings-section-other").mt(px(6.)))
                     .child(
-                        div().h_flex().gap_2()
+                        div().h_flex().gap_2().items_center()
+                            .child(Switch::new("download-cover")
+                                .checked(download_cover)
+                                .label("下载封面")
+                                .on_click(move |_, _, cx| {
+                                    state_cover.update(cx, |s, cx| {
+                                        s.config_should_download_cover = !s.config_should_download_cover;
+                                        s.persist_config(cx);
+                                    });
+                                })),
+                    )
+                    .child(Label::new("外观").id("settings-section-theme").mt(px(6.)))
+                    .child(
+                        div().h_flex().gap_1()
                             .child(Button::new("theme-system").icon(IconName::Monitor).label("跟随系统").selected(pref == ThemePref::System)
                                 .on_click({
                                     let state = state.clone();
                                     move |_, window, cx| {
                                     crate::theme::apply(ThemePref::System, Some(window), cx);
-                                    state.update(cx, |s, cx| { s.theme_pref = ThemePref::System; cx.notify(); });
+                                    state.update(cx, |s, cx| { s.theme_pref = ThemePref::System; s.persist_config(cx); });
                                     }
                                 }))
                             .child(Button::new("theme-light").icon(IconName::Sun).label("浅色").selected(pref == ThemePref::Light)
@@ -549,7 +635,7 @@ impl RootView {
                                     let state = state.clone();
                                     move |_, _, cx| {
                                     crate::theme::apply(ThemePref::Light, None, cx);
-                                    state.update(cx, |s, cx| { s.theme_pref = ThemePref::Light; cx.notify(); });
+                                    state.update(cx, |s, cx| { s.theme_pref = ThemePref::Light; s.persist_config(cx); });
                                     }
                                 }))
                             .child(Button::new("theme-dark").icon(IconName::Moon).label("深色").selected(pref == ThemePref::Dark)
@@ -557,48 +643,21 @@ impl RootView {
                                     let state = state.clone();
                                     move |_, _, cx| {
                                     crate::theme::apply(ThemePref::Dark, None, cx);
-                                    state.update(cx, |s, cx| { s.theme_pref = ThemePref::Dark; cx.notify(); });
+                                    state.update(cx, |s, cx| { s.theme_pref = ThemePref::Dark; s.persist_config(cx); });
                                     }
                                 })),
                     )
                     .child(
-                        div().h_flex().gap_2().mt(px(8.))
-                            .child(
-                                Button::new("settings-save").primary().icon(IconName::Save).label("保存").on_click({
-                                    let state = state.clone();
-                                    move |_, window, cx| {
-                                    window.close_dialog(cx);
-                                    let mut config = state.read(cx).config.clone();
-                                    config.download_dir = PathBuf::from(download_input.read(cx).value().to_string());
-                                    config.export_dir = PathBuf::from(export_input.read(cx).value().to_string());
-                                    config.dir_fmt = dir_fmt_input.read(cx).value().to_string();
-                                    config.proxy_host = proxy_host_input.read(cx).value().to_string();
-                                    if let Ok(v) = proxy_port_input.read(cx).value().parse::<u16>() { config.proxy_port = v; }
-                                    if let Ok(v) = chapter_input.read(cx).value().parse::<usize>() { config.chapter_concurrency = v.max(1); }
-                                    if let Ok(v) = img_input.read(cx).value().parse::<usize>() { config.img_concurrency = v.max(1); }
-                                    if let Ok(v) = chapter_interval_input.read(cx).value().parse::<u64>() { config.chapter_download_interval_sec = v; }
-                                    if let Ok(v) = img_interval_input.read(cx).value().parse::<u64>() { config.img_download_interval_sec = v; }
-                                    if let Ok(v) = favorite_interval_input.read(cx).value().parse::<u64>() { config.download_all_favorites_interval_sec = v; }
-                                    if let Ok(v) = update_interval_input.read(cx).value().parse::<u64>() { config.update_downloaded_comics_interval_sec = v; }
-                                    config.download_format = state.read(cx).config_download_format;
-                                    config.proxy_mode = state.read(cx).config_proxy_mode;
-                                    config.enable_file_logger = state.read(cx).config_enable_file_logger;
-                                    config.should_download_cover = state.read(cx).config_should_download_cover;
-                                    config.theme_mode = state.read(cx).theme_pref;
-                                    let core = state.read(cx).core();
-                                    let saved_config = config.clone();
-                                    let result = picadowner_core::service::save_config(core, config);
-                                    let _ = state.update(cx, |s, cx| match result {
-                                        Ok(()) => {
-                                            s.config = saved_config;
-                                            s.set_status("配置已保存，并发数修改需重启后生效", cx);
-                                        }
-                                        Err(err) => s.set_error("保存配置失败", err.err_message, cx),
-                                    });
+                        div().h_flex().gap_1().mt(px(6.)).justify_end()
+                            .child(Button::new("open-config-dir").icon(IconName::FolderOpen).label("打开配置目录").on_click(move |_, _, cx| {
+                                state_config_dir.update(cx, |s, cx| {
+                                    let core = s.core();
+                                    let result = picadowner_core::service::show_config_in_file_manager(core);
+                                    if let Err(err) = result {
+                                        s.set_error("打开配置目录失败", err.err_message, cx);
                                     }
-                                }),
-                            )
-                            .child(Button::new("settings-cancel").label("取消").on_click(|_, window, cx| window.close_dialog(cx))),
+                                });
+                            })),
                     ),
             )
         });
@@ -615,6 +674,7 @@ impl RootView {
 
     fn open_logs(&self, window: &mut Window, cx: &mut Context<Self>) {
         let state = self.state.clone();
+        let enable_file_logger = state.read(cx).config_enable_file_logger;
         window.open_dialog(cx, move |dialog, _, cx| {
             let logs = state
                 .read(cx)
@@ -624,11 +684,29 @@ impl RootView {
                 .take(200)
                 .map(|log| format!("{} [{:?}] {:?}", log.timestamp, log.level, log.fields))
                 .collect::<Vec<_>>();
+            let state_switch = state.clone();
             dialog.title("日志").child(
-                div()
-                    .v_flex()
-                    .gap_1()
-                    .children(logs.into_iter().map(|line| Label::new(line))),
+                div().v_flex().gap_2()
+                    // 旧 Tauri 版 LogDialog.vue：文件日志开关放在日志对话框顶部。
+                    .child(
+                        div().h_flex().gap_2().items_center().child(
+                            Switch::new("enable-file-logger")
+                                .checked(enable_file_logger)
+                                .label("输出文件日志")
+                                .on_click(move |_, _, cx| {
+                                    state_switch.update(cx, |s, cx| {
+                                        s.config_enable_file_logger = !s.config_enable_file_logger;
+                                        s.persist_config(cx);
+                                    });
+                                }),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .v_flex()
+                            .gap_1()
+                            .children(logs.into_iter().map(|line| Label::new(line))),
+                    ),
             )
         });
     }
@@ -770,7 +848,7 @@ impl RootView {
             .child(
                 div()
                     .h_flex()
-                    .gap_3()
+                    .gap_2()
                     // 封面本身可点，但不再套 Button（避免按钮边框形成横条）
                     .child(
                         div()
@@ -822,12 +900,18 @@ impl RootView {
 
     fn render_search(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let keyword = self.state.read(cx).keyword.clone();
-        let docs = self
+        let (docs, page, pages) = self
             .state
             .read(cx)
             .search
             .as_ref()
-            .map(|r| r.docs.clone())
+            .map(|r| {
+                (
+                    r.docs.clone(),
+                    r.page.max(1) as usize,
+                    r.pages.max(1) as usize,
+                )
+            })
             .unwrap_or_default();
         let mut cards = Vec::new();
         for comic in docs {
@@ -862,7 +946,7 @@ impl RootView {
 
         div()
             .v_flex()
-            .gap_2()
+            .gap_1()
             .p_2()
             .overflow_y_scrollbar()
             .child(
@@ -873,7 +957,13 @@ impl RootView {
                             .primary()
                             .icon(IconName::Search)
                             .label("搜索")
-                            .on_click(cx.listener(|this, _, _, cx| this.search(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.state.update(cx, |s, cx| {
+                                    s.search_page = 1;
+                                    cx.notify();
+                                });
+                                this.search(cx);
+                            })),
                     ),
             )
             .child(div().h_flex().gap_1().children(sort_buttons))
@@ -888,15 +978,31 @@ impl RootView {
                     ),
             )
             .children(cards)
+            .child(
+                div().h_flex().justify_center().py_1().child(
+                    Pagination::new("search-pagination")
+                        .current_page(page)
+                        .total_pages(pages)
+                        .on_click(cx.listener(|this, page: &usize, _, cx| {
+                            this.set_search_page(*page, cx)
+                        })),
+                ),
+            )
     }
 
     fn render_favorite(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let docs = self
+        let (docs, page, pages) = self
             .state
             .read(cx)
             .favorite
             .as_ref()
-            .map(|r| r.docs.clone())
+            .map(|r| {
+                (
+                    r.docs.clone(),
+                    r.page.max(1) as usize,
+                    r.pages.max(1) as usize,
+                )
+            })
             .unwrap_or_default();
         let mut cards = Vec::new();
         for comic in docs {
@@ -928,7 +1034,7 @@ impl RootView {
         // 在同一行，加载按钮也并入该行，不再各自独占一行。
         div()
             .v_flex()
-            .gap_2()
+            .gap_1()
             .p_2()
             .overflow_y_scrollbar()
             .child(
@@ -941,13 +1047,15 @@ impl RootView {
                             .compact()
                             .icon(IconName::RefreshCw)
                             .label("加载收藏夹")
+                            .tooltip("重新读取当前账号的收藏夹列表")
                             .on_click(cx.listener(|this, _, _, cx| this.load_favorite(cx))),
                     )
                     .child(
                         Button::new("fav-download-all")
                             .compact()
                             .icon(IconName::Download)
-                            .label("下载整个收藏夹")
+                            .label("一键下载整个收藏夹")
+                            .tooltip("下载收藏夹中所有漫画的全部章节，已下载章节会自动跳过")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.run_core_async(
                                     cx,
@@ -958,6 +1066,16 @@ impl RootView {
                     ),
             )
             .children(cards)
+            .child(
+                div().h_flex().justify_center().py_1().child(
+                    Pagination::new("favorite-pagination")
+                        .current_page(page)
+                        .total_pages(pages)
+                        .on_click(cx.listener(|this, page: &usize, _, cx| {
+                            this.set_favorite_page(*page, cx)
+                        })),
+                ),
+            )
     }
 
     fn render_rank(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -999,7 +1117,7 @@ impl RootView {
         }
         div()
             .v_flex()
-            .gap_2()
+            .gap_1()
             .p_2()
             .overflow_y_scrollbar()
             .child(
@@ -1242,7 +1360,16 @@ impl RootView {
     }
 
     fn render_downloaded(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let comics = self.state.read(cx).downloaded.clone();
+        // 旧 Tauri 版 DownloadedPane.vue 在前端每页显示 20 条。
+        let all_comics = self.state.read(cx).downloaded.clone();
+        let per_page = 20usize;
+        let pages = (all_comics.len() + per_page - 1) / per_page;
+        let page = self.state.read(cx).downloaded_page.clamp(1, pages.max(1));
+        let comics = all_comics
+            .into_iter()
+            .skip((page - 1) * per_page)
+            .take(per_page)
+            .collect::<Vec<_>>();
         let checked = self.state.read(cx).checked_downloaded.clone();
         let export_input = self.state.read(cx).config_export_dir.clone();
         let mut rows = Vec::new();
@@ -1272,7 +1399,7 @@ impl RootView {
                 .child(
                     div()
                         .h_flex()
-                        .gap_3()
+                        .gap_2()
                         .child(
                             Checkbox::new(format!("downloaded-check-{}", id))
                                 .checked(is_checked)
@@ -1376,7 +1503,7 @@ impl RootView {
         }
         div()
             .v_flex()
-            .gap_2()
+            .gap_1()
             .p_2()
             .overflow_y_scrollbar()
             .child(
@@ -1456,6 +1583,16 @@ impl RootView {
                     ),
             )
             .children(rows)
+            .child(
+                div().h_flex().justify_center().py_1().child(
+                    Pagination::new("downloaded-pagination")
+                        .current_page(page)
+                        .total_pages(pages)
+                        .on_click(cx.listener(|this, page: &usize, _, cx| {
+                            this.set_downloaded_page(*page, cx)
+                        })),
+                ),
+            )
     }
 
     fn render_progresses(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1546,7 +1683,7 @@ impl RootView {
 
         div()
             .v_flex()
-            .gap_2()
+            .gap_1()
             .p_2()
             .overflow_y_scrollbar()
             .when(tab == 2, |this| this.child(Label::new(batch)))
@@ -1637,6 +1774,7 @@ impl Render for RootView {
                         div().flex_1().min_w_0().flex().flex_col()
                             .child(
                                 TabBar::new("main-tabs")
+                                    .with_variant(TabVariant::Underline)
                                     .selected_index(tab)
                                     .on_click(cx.listener(|this, index: &usize, _, cx| this.set_tab(*index, cx)))
                                     .children(TABS.iter().map(|name| Tab::new().label(*name))),
@@ -1654,15 +1792,22 @@ impl Render for RootView {
                     .child(
                         div().flex_1().min_w_0().flex().flex_col()
                             .child(
-                                div().h_flex().gap_2().p_2()
-                                    .child(Label::new("下载列表"))
+                                div().h_flex().gap_2().p_2().items_center()
+                                    .child(Label::new("下载列表").text_lg().font_weight(FontWeight::SEMIBOLD))
                                     .child(Label::new(speed).ml_auto())
                                     .child(Button::new("logs").compact().icon(IconName::ScrollText).tooltip("日志").on_click(cx.listener(|this, _, window, cx| this.open_logs(window, cx))))
                                     .child(Button::new("config").compact().icon(IconName::Settings).tooltip("配置").on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))))
                                     .child(Button::new("about").compact().icon(IconName::Info).tooltip("关于").on_click(cx.listener(|this, _, window, cx| this.open_about(window, cx)))),
                             )
                             .child(
-                                div().h_flex().gap_2().px_2()
+                                TabBar::new("progress-tabs")
+                                    .with_variant(TabVariant::Underline)
+                                    .selected_index(progress_tab)
+                                    .on_click(cx.listener(|this, index: &usize, _, cx| this.set_progress_tab(*index, cx)))
+                                    .children(PROGRESS_TABS.iter().map(|name| Tab::new().label(*name))),
+                            )
+                            .child(
+                                div().h_flex().gap_2().px_2().items_center()
                                     .child(Label::new("下载目录"))
                                     .child(Input::new(&download_input).flex_1())
                                     .child({
@@ -1682,12 +1827,6 @@ impl Render for RootView {
                                             }, "已打开下载目录");
                                         }))
                                     }),
-                            )
-                            .child(
-                                TabBar::new("progress-tabs")
-                                    .selected_index(progress_tab)
-                                    .on_click(cx.listener(|this, index: &usize, _, cx| this.set_progress_tab(*index, cx)))
-                                    .children(PROGRESS_TABS.iter().map(|name| Tab::new().label(*name))),
                             )
                             .child(div().flex_1().min_h_0().overflow_hidden().child(self.render_progresses(cx))),
                     ),

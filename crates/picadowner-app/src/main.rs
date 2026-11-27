@@ -25,6 +25,8 @@ fn main() {
         // 我们用到的 FolderOpen/Download/RefreshCw 等会显示成空白。
         .with_assets(gpui_kit::assets::AllAssets)
         .run(|cx| {
+            // 分页等内置组件的按钮文案跟随界面语言（否则显示英文 Previous/Next）。
+            gpui_kit::component::set_locale("zh-CN");
             gpui_kit::init(cx);
 
             gpui_kit::open_window(
@@ -33,10 +35,10 @@ fn main() {
                         title: Some("Picadowner".into()),
                         ..Default::default()
                     }),
-                    // 与原 Tauri 版 tauri.conf.json 保持一致：800×600。
+                    // 与原 Tauri 版 800×600 基本一致，略降高度让布局更紧凑。
                     window_bounds: Some(WindowBounds::Windowed(Bounds {
                         origin: point(px(120.0), px(120.0)),
-                        size: size(px(800.0), px(600.0)),
+                        size: size(px(800.0), px(560.0)),
                     })),
                     ..Default::default()
                 },

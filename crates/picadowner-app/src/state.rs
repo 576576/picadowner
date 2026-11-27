@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui_kit::component::input::InputState;
@@ -77,7 +78,10 @@ pub struct AppState {
     pub tab: usize,
     pub progress_tab: usize,
     pub search_sort: usize,
+    pub search_page: i64,
     pub favorite_sort: usize,
+    pub favorite_page: i64,
+    pub downloaded_page: usize,
     pub rank_type: usize,
     pub search: Option<SearchResult>,
     pub favorite: Option<GetFavoriteResult>,
@@ -197,7 +201,10 @@ impl AppState {
                 tab: 0,
                 progress_tab: 0,
                 search_sort: 0,
+                search_page: 1,
                 favorite_sort: 0,
+                favorite_page: 1,
+                downloaded_page: 1,
                 rank_type: 1,
                 search: None,
                 favorite: None,
@@ -239,6 +246,58 @@ impl AppState {
 
     pub fn core(&self) -> AppContext {
         self.core.clone()
+    }
+
+    /// 把配置对话框中各输入框/开关的当前值同步进 config 并立即落盘。
+    /// 旧 Tauri 版通过 v-model 直接改 store.config 并 watch 保存，没有"保存"按钮；
+    /// GPUI 版改为每次修改都调用本方法，实现同样的即时生效。
+    pub fn persist_config(&mut self, cx: &mut Context<Self>) {
+        let mut config = self.config.clone();
+        config.download_dir = PathBuf::from(self.config_download_dir.read(cx).value().to_string());
+        config.export_dir = PathBuf::from(self.config_export_dir.read(cx).value().to_string());
+        config.dir_fmt = self.config_dir_fmt.read(cx).value().to_string();
+        config.proxy_host = self.config_proxy_host.read(cx).value().to_string();
+        if let Ok(v) = self.config_proxy_port.read(cx).value().parse::<u16>() {
+            config.proxy_port = v;
+        }
+        if let Ok(v) = self.config_chapter_concurrency.read(cx).value().parse::<usize>() {
+            config.chapter_concurrency = v.max(1);
+        }
+        if let Ok(v) = self.config_img_concurrency.read(cx).value().parse::<usize>() {
+            config.img_concurrency = v.max(1);
+        }
+        if let Ok(v) = self.config_chapter_interval.read(cx).value().parse::<u64>() {
+            config.chapter_download_interval_sec = v;
+        }
+        if let Ok(v) = self.config_img_interval.read(cx).value().parse::<u64>() {
+            config.img_download_interval_sec = v;
+        }
+        if let Ok(v) = self.config_favorite_interval.read(cx).value().parse::<u64>() {
+            config.download_all_favorites_interval_sec = v;
+        }
+        if let Ok(v) = self.config_update_interval.read(cx).value().parse::<u64>() {
+            config.update_downloaded_comics_interval_sec = v;
+        }
+        config.download_format = self.config_download_format;
+        config.proxy_mode = self.config_proxy_mode;
+        config.enable_file_logger = self.config_enable_file_logger;
+        config.should_download_cover = self.config_should_download_cover;
+        config.theme_mode = self.theme_pref;
+
+        let core = self.core.clone();
+        let result = picadowner_core::service::save_config(core, config.clone());
+        match result {
+            Ok(()) => {
+                self.config = config;
+            }
+            Err(err) => {
+                self.pending_toasts.push(PendingToast {
+                    kind: ToastKind::Error,
+                    message: format!("保存配置失败: {}", err.err_message),
+                });
+            }
+        }
+        cx.notify();
     }
 
     /// 成功/提示类消息以应用内弹出通知呈现（替代旧版顶部状态栏）。
