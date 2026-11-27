@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use gpui_kit::base::{Selectable, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder;
@@ -11,6 +12,7 @@ use gpui_kit::component::{
     scroll::ScrollableElement, ActiveTheme as _, Disableable, ThemeStyled, WindowExt,
 };
 use gpui_kit::*;
+use gpui_kit::{Image, ImageFormat};
 use picadowner_core::config::{ProxyMode, ThemePref};
 use picadowner_core::download_manager::DownloadTaskState;
 use picadowner_core::errors::CommandResult;
@@ -36,6 +38,21 @@ fn image_url(file_server: &str, path: &str) -> String {
     )
 }
 
+fn gpu_image_format(name: &str) -> Option<ImageFormat> {
+    match name {
+        "Png" => Some(ImageFormat::Png),
+        "Jpeg" | "Jpg" => Some(ImageFormat::Jpeg),
+        "Webp" => Some(ImageFormat::Webp),
+        "Gif" => Some(ImageFormat::Gif),
+        "Svg" => Some(ImageFormat::Svg),
+        "Bmp" => Some(ImageFormat::Bmp),
+        "Tiff" => Some(ImageFormat::Tiff),
+        "Ico" => Some(ImageFormat::Ico),
+        "Pnm" => Some(ImageFormat::Pnm),
+        _ => None,
+    }
+}
+
 fn thumb_url(thumb: &ImageRespData) -> String {
     image_url(&thumb.file_server, &thumb.path)
 }
@@ -46,6 +63,31 @@ fn avatar_url(profile: &UserProfileDetailRespData) -> String {
 
 fn set_input_value(input: &Entity<InputState>, value: String, window: &mut Window, cx: &mut App) {
     input.update(cx, |state, cx| state.set_value(value, window, cx));
+}
+
+fn settings_input_row(label: &'static str, input: &Entity<InputState>) -> AnyElement {
+    div()
+        .h_flex()
+        .gap_2()
+        .child(Label::new(label).id(format!("settings-label-{label}")).w(px(170.)))
+        .child(Input::new(input).flex_1())
+        .into_any_element()
+}
+
+fn settings_input_row2(
+    label1: &'static str,
+    input1: &Entity<InputState>,
+    label2: &'static str,
+    input2: &Entity<InputState>,
+) -> AnyElement {
+    div()
+        .h_flex()
+        .gap_2()
+        .child(Label::new(label1).id(format!("settings-label-{label1}")).w(px(170.)))
+        .child(Input::new(input1).flex_1())
+        .child(Label::new(label2).id(format!("settings-label-{label2}")).w(px(170.)))
+        .child(Input::new(input2).flex_1())
+        .into_any_element()
 }
 
 fn state_label(state: DownloadTaskState) -> &'static str {
@@ -272,11 +314,16 @@ impl RootView {
             return;
         }
         let core = state.read(cx).core();
+        let saved_token = token.clone();
         let result = picadowner_core::service::set_token(core.clone(), token);
         if let Err(err) = result {
             state.update(cx, |s, cx| s.set_error("保存 token 失败", err.err_message, cx));
             return;
         }
+        state.update(cx, |s, cx| {
+            s.config.token = saved_token;
+            cx.notify();
+        });
         cx.spawn(async move |_, cx| {
             let result = picadowner_core::service::get_user_profile(core).await;
             let _ = state.update(cx, |s, cx| match result {
@@ -314,6 +361,7 @@ impl RootView {
                                         let result = picadowner_core::service::login(core.clone(), email_value, password_value).await;
                                         let _ = state.update(cx, |s, cx| match result {
                                             Ok(token) => {
+                                                s.config.token = token.clone();
                                                 let _ = picadowner_core::service::set_token(core.clone(), token);
                                                 s.set_status("登录成功，token 已存入系统密钥链", cx);
                                             }
@@ -397,12 +445,42 @@ impl RootView {
                 );
             }
 
-            dialog.title("配置").child(
-                div().v_flex().gap_3()
-                    .child(Label::new("下载目录"))
+            dialog.title("配置").width(px(640.)).child(
+                div().v_flex().gap_2()
+                    // 下载格式（与旧版一致，放在最前）
+                    .child(Label::new("下载格式").id("settings-section-format"))
+                    .child(div().h_flex().gap_1().children(format_buttons))
+                    // 下载速度：每组输入都带标签，不再是一排裸输入框
+                    .child(Label::new("下载速度").id("settings-section-speed").mt(px(8.)))
+                    .child(settings_input_row2(
+                        "章节并发数",
+                        &chapter_input,
+                        "每章节休息(秒)",
+                        &chapter_interval_input,
+                    ))
+                    .child(settings_input_row2(
+                        "图片并发数",
+                        &img_input,
+                        "每图片休息(秒)",
+                        &img_interval_input,
+                    ))
+                    .child(settings_input_row("收藏夹休息(秒)", &favorite_interval_input))
+                    .child(settings_input_row("库存更新休息(秒)", &update_interval_input))
+                    // 代理
+                    .child(Label::new("代理类型").id("settings-section-proxy").mt(px(8.)))
+                    .child(div().h_flex().gap_1().children(proxy_buttons))
+                    .child(settings_input_row2(
+                        "代理主机",
+                        &proxy_host_input,
+                        "代理端口",
+                        &proxy_port_input,
+                    ))
+                    // 目录
+                    .child(Label::new("目录").id("settings-section-dirs").mt(px(8.)))
                     .child(
                         div().h_flex().gap_2()
-                            .child(Input::new(&download_input))
+                            .child(Label::new("下载目录").id("settings-label-download-dir").w(px(170.)))
+                            .child(Input::new(&download_input).flex_1())
                             .child({
                                 let input = download_input.clone();
                                 Button::new("pick-download-dir").label("选择").on_click(move |_, window, cx| {
@@ -412,10 +490,10 @@ impl RootView {
                                 })
                             }),
                     )
-                    .child(Label::new("导出目录"))
                     .child(
                         div().h_flex().gap_2()
-                            .child(Input::new(&export_input))
+                            .child(Label::new("导出目录").id("settings-label-export-dir").w(px(170.)))
+                            .child(Input::new(&export_input).flex_1())
                             .child({
                                 let input = export_input.clone();
                                 Button::new("pick-export-dir").label("选择").on_click(move |_, window, cx| {
@@ -425,34 +503,10 @@ impl RootView {
                                 })
                             }),
                     )
-                    .child(Label::new("下载格式"))
-                    .child(div().h_flex().gap_1().children(format_buttons))
-                    .child(Label::new("下载速度"))
-                    .child(
-                        div().h_flex().gap_2()
-                            .child(Input::new(&chapter_input))
-                            .child(Input::new(&img_input)),
-                    )
-                    .child(
-                        div().h_flex().gap_2()
-                            .child(Input::new(&chapter_interval_input))
-                            .child(Input::new(&img_interval_input)),
-                    )
-                    .child(
-                        div().h_flex().gap_2()
-                            .child(Input::new(&favorite_interval_input))
-                            .child(Input::new(&update_interval_input)),
-                    )
-                    .child(Label::new("代理类型"))
-                    .child(div().h_flex().gap_1().children(proxy_buttons))
-                    .child(
-                        div().h_flex().gap_2()
-                            .child(Input::new(&proxy_host_input))
-                            .child(Input::new(&proxy_port_input)),
-                    )
-                    .child(Label::new("下载目录格式"))
+                    .child(Label::new("下载目录格式").id("settings-section-dirfmt").mt(px(8.)))
                     .child(Input::new(&dir_fmt_input).w_full())
-                    .child(Label::new("其他"))
+                    // 其他
+                    .child(Label::new("其他").id("settings-section-other").mt(px(8.)))
                     .child(
                         div().h_flex().gap_2()
                             .child(Button::new("enable-file-logger").label("输出文件日志").selected(file_logger).on_click({
@@ -474,7 +528,8 @@ impl RootView {
                                 }
                             })),
                     )
-                    .child(Label::new("外观"))
+                    // 外观主题（GPUI 版新增）
+                    .child(Label::new("外观").id("settings-section-theme").mt(px(8.)))
                     .child(
                         div().h_flex().gap_2()
                             .child(Button::new("theme-system").label("跟随系统").selected(pref == ThemePref::System)
@@ -503,7 +558,7 @@ impl RootView {
                                 })),
                     )
                     .child(
-                        div().h_flex().gap_2()
+                        div().h_flex().gap_2().mt(px(8.))
                             .child(
                                 Button::new("settings-save").primary().label("保存").on_click({
                                     let state = state.clone();
@@ -527,9 +582,13 @@ impl RootView {
                                     config.should_download_cover = state.read(cx).config_should_download_cover;
                                     config.theme_mode = state.read(cx).theme_pref;
                                     let core = state.read(cx).core();
+                                    let saved_config = config.clone();
                                     let result = picadowner_core::service::save_config(core, config);
                                     let _ = state.update(cx, |s, cx| match result {
-                                        Ok(()) => s.set_status("配置已保存，并发数修改需重启后生效", cx),
+                                        Ok(()) => {
+                                            s.config = saved_config;
+                                            s.set_status("配置已保存，并发数修改需重启后生效", cx);
+                                        }
                                         Err(err) => s.set_error("保存配置失败", err.err_message, cx),
                                     });
                                     }
@@ -570,27 +629,69 @@ impl RootView {
         });
     }
 
+    fn load_image(&self, url: String, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        let images = state.read(cx).images.clone();
+        let started = images.update(cx, |cache, cx| {
+            let started = cache.begin_load(url.clone());
+            if started {
+                cx.notify();
+            }
+            started
+        });
+        if !started {
+            return;
+        }
+        let core = state.read(cx).core();
+        cx.spawn(async move |_, cx| {
+            let result = picadowner_core::service::fetch_image(core, url.clone()).await;
+            let image = result.ok().and_then(|(bytes, format)| {
+                let format = gpu_image_format(&format)?;
+                Some(Arc::new(Image::from_bytes(format, bytes)))
+            });
+            let _ = images.update(cx, |cache, cx| {
+                cache.finish_load(&url, image);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn cover(
         &self,
-        cx: &App,
+        cx: &mut Context<Self>,
         id: String,
         url: String,
         width: f32,
         height: f32,
-    ) -> impl IntoElement {
+    ) -> AnyElement {
         let bg = cx.theme().muted;
-        img(url)
-            .id(id)
-            .w(px(width))
-            .h(px(height))
-            .with_loading(move || div().size_full().bg(bg).into_any_element())
-            .with_fallback(move || {
-                div()
-                    .size_full()
-                    .bg(bg)
-                    .child("无封面")
-                    .into_any_element()
-            })
+        let images = self.state.read(cx).images.clone();
+        let cached = images.read(cx).get(&url);
+        if cached.is_none() {
+            self.load_image(url.clone(), cx);
+        }
+        if let Some(image) = cached {
+            img(image)
+                .id(id)
+                .w(px(width))
+                .h(px(height))
+                .with_fallback(move || {
+                    div()
+                        .size_full()
+                        .bg(bg)
+                        .child("无封面")
+                        .into_any_element()
+                })
+                .into_any_element()
+        } else {
+            div()
+                .w(px(width))
+                .h(px(height))
+                .bg(bg)
+                .child("加载中")
+                .into_any_element()
+        }
     }
 
     fn comic_card(
@@ -1302,8 +1403,14 @@ impl Render for RootView {
         let mut identity = Vec::new();
         if let Some(profile) = &profile {
             let initial = profile.name.chars().next().unwrap_or('?').to_string();
-            identity.push(
-                img(avatar_url(profile))
+            let avatar = avatar_url(profile);
+            let images = self.state.read(cx).images.clone();
+            let cached = images.read(cx).get(&avatar);
+            if cached.is_none() {
+                self.load_image(avatar.clone(), cx);
+            }
+            let avatar_element = if let Some(image) = cached {
+                img(image)
                     .id("user-avatar")
                     .size(px(32.))
                     .rounded_full_style(cx)
@@ -1314,8 +1421,15 @@ impl Render for RootView {
                             .child(initial.clone())
                             .into_any_element()
                     })
-                    .into_any_element(),
-            );
+                    .into_any_element()
+            } else {
+                div()
+                    .size(px(32.))
+                    .rounded(px(16.))
+                    .child(initial)
+                    .into_any_element()
+            };
+            identity.push(avatar_element);
             identity.push(Label::new(profile.name.clone()).into_any_element());
         } else {
             identity.push(Label::new("未登录").into_any_element());

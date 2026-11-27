@@ -1,5 +1,8 @@
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
 use gpui_kit::component::input::InputState;
-use gpui_kit::{App, AppContext as _, Context, Entity, Window};
+use gpui_kit::{App, AppContext as _, Context, Entity, Image, Window};
 use picadowner_core::config::{Config, ProxyMode, ThemePref};
 use picadowner_core::context::AppContext;
 use picadowner_core::download_manager::DownloadTaskState;
@@ -9,6 +12,35 @@ use picadowner_core::types::{
     Comic, DownloadFormat, GetFavoriteResult, GetRankResult, SearchResult,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
+
+/// 封面/头像缓存：图片由 core 的 HTTP 客户端下载后转成 GPUI Image。
+#[derive(Default)]
+pub struct ImageCache {
+    images: HashMap<String, Arc<Image>>,
+    pending: HashSet<String>,
+}
+
+impl ImageCache {
+    pub fn get(&self, url: &str) -> Option<Arc<Image>> {
+        self.images.get(url).cloned()
+    }
+
+    /// 返回 false 表示已经在加载或已缓存，不需要重复发起请求。
+    pub fn begin_load(&mut self, url: String) -> bool {
+        if self.images.contains_key(&url) || self.pending.contains(&url) {
+            return false;
+        }
+        self.pending.insert(url);
+        true
+    }
+
+    pub fn finish_load(&mut self, url: &str, image: Option<Arc<Image>>) {
+        self.pending.remove(url);
+        if let Some(image) = image {
+            self.images.insert(url.to_string(), image);
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct ProgressItem {
@@ -45,6 +77,7 @@ pub struct AppState {
     pub batch_status: String,
     pub status: String,
     pub error: Option<String>,
+    pub images: Entity<ImageCache>,
     pub keyword: Entity<InputState>,
     pub comic_id_input: Entity<InputState>,
     pub token_input: Entity<InputState>,
@@ -74,6 +107,7 @@ impl AppState {
         let theme_pref = config.theme_mode;
         picadowner_core::logger::init(&core)?;
 
+        let images = cx.new(|_| ImageCache::default());
         let keyword = cx.new(|cx| InputState::new(window, cx).placeholder("搜索漫画..."));
         let comic_id_input = cx.new(|cx| InputState::new(window, cx).placeholder("漫画ID"));
         let token_input = cx.new(|cx| {
@@ -164,6 +198,7 @@ impl AppState {
                 batch_status: String::new(),
                 status: "就绪".to_string(),
                 error: None,
+                images,
                 keyword,
                 comic_id_input,
                 token_input,
