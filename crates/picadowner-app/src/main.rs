@@ -21,14 +21,16 @@ fn main() {
     let _runtime_guard = runtime.enter();
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        // AllAssets 嵌入完整 Lucide 图标集；默认 Assets 只含少量组件图标，
+        // 我们用到的 FolderOpen/Download/RefreshCw 等会显示成空白。
+        .with_assets(gpui_kit::assets::AllAssets)
         .run(|cx| {
             gpui_kit::init(cx);
 
             gpui_kit::open_window(
                 WindowOptions {
                     titlebar: Some(TitlebarOptions {
-                        title: Some("picadowner".into()),
+                        title: Some("Picadowner".into()),
                         ..Default::default()
                     }),
                     // 与原 Tauri 版 tauri.conf.json 保持一致：800×600。
@@ -40,7 +42,7 @@ fn main() {
                 },
                 cx,
                 |window, cx| {
-                    window.set_window_title("picadowner");
+                    window.set_window_title("Picadowner");
                     let (state, receiver) = AppState::new(window, cx).expect("初始化 core 失败");
                     let state = cx.new(|_| state);
                     bridge::start(state.clone(), receiver, cx);
