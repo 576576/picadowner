@@ -42,6 +42,21 @@ impl ImageCache {
     }
 }
 
+/// 应用内弹出通知的类型，对应旧 Tauri 版 n-message 的 success/error。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToastKind {
+    Success,
+    Error,
+}
+
+/// 待弹出的通知。set_status/set_error 只能拿到 Context<AppState>，
+/// 而 push_notification 需要 Window，因此先入队，由 RootView::render 消费。
+#[derive(Debug, Clone)]
+pub struct PendingToast {
+    pub kind: ToastKind,
+    pub message: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct ProgressItem {
     pub chapter_id: String,
@@ -75,8 +90,7 @@ pub struct AppState {
     pub logs: Vec<LogEvent>,
     pub speed: String,
     pub batch_status: String,
-    pub status: String,
-    pub error: Option<String>,
+    pub pending_toasts: Vec<PendingToast>,
     pub images: Entity<ImageCache>,
     pub keyword: Entity<InputState>,
     pub comic_id_input: Entity<InputState>,
@@ -196,8 +210,7 @@ impl AppState {
                 logs: Vec::new(),
                 speed: "0.00MB/s".to_string(),
                 batch_status: String::new(),
-                status: "就绪".to_string(),
-                error: None,
+                pending_toasts: Vec::new(),
                 images,
                 keyword,
                 comic_id_input,
@@ -228,14 +241,21 @@ impl AppState {
         self.core.clone()
     }
 
+    /// 成功/提示类消息以应用内弹出通知呈现（替代旧版顶部状态栏）。
     pub fn set_status(&mut self, status: impl Into<String>, cx: &mut Context<Self>) {
-        self.status = status.into();
-        self.error = None;
+        let message = status.into();
+        self.pending_toasts.push(PendingToast {
+            kind: ToastKind::Success,
+            message,
+        });
         cx.notify();
     }
 
     pub fn set_error(&mut self, title: &str, err: impl std::fmt::Display, cx: &mut Context<Self>) {
-        self.error = Some(format!("{title}: {err}"));
+        self.pending_toasts.push(PendingToast {
+            kind: ToastKind::Error,
+            message: format!("{title}: {err}"),
+        });
         cx.notify();
     }
 
