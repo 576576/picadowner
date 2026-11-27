@@ -1,5 +1,8 @@
 //! picadowner 的 GPUI 桌面入口。
 
+// Windows 下 release 启动不弹控制台窗口；debug 保留控制台便于排查。
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod bridge;
 mod state;
 mod theme;
@@ -28,9 +31,10 @@ fn main() {
                         title: Some("picadowner".into()),
                         ..Default::default()
                     }),
+                    // 与原 Tauri 版 tauri.conf.json 保持一致：800×600。
                     window_bounds: Some(WindowBounds::Windowed(Bounds {
                         origin: point(px(120.0), px(120.0)),
-                        size: size(px(1180.0), px(760.0)),
+                        size: size(px(800.0), px(600.0)),
                     })),
                     ..Default::default()
                 },
