@@ -24,6 +24,10 @@ fn main() {
 
             gpui_kit::open_window(
                 WindowOptions {
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("picadowner".into()),
+                        ..Default::default()
+                    }),
                     window_bounds: Some(WindowBounds::Windowed(Bounds {
                         origin: point(px(120.0), px(120.0)),
                         size: size(px(1180.0), px(760.0)),
@@ -32,6 +36,7 @@ fn main() {
                 },
                 cx,
                 |window, cx| {
+                    window.set_window_title("picadowner");
                     let (state, receiver) = AppState::new(window, cx).expect("初始化 core 失败");
                     let state = cx.new(|_| state);
                     bridge::start(state.clone(), receiver, cx);

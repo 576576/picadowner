@@ -5218,6 +5218,7 @@ name = "picadowner-app"
 version = "0.9.0"
 dependencies = [
  "anyhow",
+ "embed-resource",
  "gpui-kit",
  "opener",
  "picadowner-core",
