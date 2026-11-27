@@ -3,7 +3,7 @@
 </p>
 
 # 哔咔漫画下载器
-一个用于 manhuabika.com 哔咔漫画 pica漫画 bika漫画 PicACG 的多线程下载器，带图形界面，带收藏夹，下载速度飞快。图形界面基于[Tauri](https://v2.tauri.app/start/)
+一个用于 manhuabika.com 哔咔漫画 pica漫画 bika漫画 PicACG 的多线程下载器，带图形界面，带收藏夹，下载速度飞快。图形界面基于 [GPUI](https://github.com/zed-industries/zed) + [GPUI Kit](https://gpui-kit.com)，全程 Rust，无 WebView。
 
 在[Release页面](https://github.com/lanyeeee/picacomic-downloader/releases)可以直接下载
 
@@ -14,10 +14,11 @@
 
 # 使用方法
 
-1. 点击`账号登录`按钮完成登录(~~直接输入`Authorization`也行~~)
-2. 使用`漫画搜索`或`漫画收藏`，选择要下载的漫画，点击后进入`章节详情`
+1. 点击`登录`按钮完成登录(~~直接输入`Authorization`也行~~)，登录 token 会存入系统密钥链
+2. 使用`搜索`、`收藏夹`或`排行榜`页签，选择要下载的漫画，点击后进入`章节详情`
 3. 在`章节详情`勾选要下载的章节，点击`下载勾选章节`按钮开始下载
-4. 下载完成后点击`打开下载目录`按钮查看结果
+4. 下载完成后在`本地库存`中导出 CBZ / PDF，或点击`打开目录`查看结果
+5. 点击`配置`可设置下载目录、导出目录和主题（默认`跟随系统`，也可选`浅色`或`深色`）
 
 下面的视频是完整使用流程，**没有H内容，请放心观看**
 
@@ -36,34 +37,58 @@ https://github.com/user-attachments/assets/8d08bba1-851c-41e4-ba3e-66f99c7f614b
 
 # 如何构建(build)
 
-构建非常简单，一共就3条命令  
-~~前提是你已经安装了Rust、Node、pnpm~~
+本项目已迁移到全程 Rust（GPUI + GPUI Kit），不再需要 Node / pnpm / WebView。
 
 #### 前提
 
-- [Rust](https://www.rust-lang.org/tools/install)
-- [Node](https://nodejs.org/en)
-- [pnpm](https://pnpm.io/installation)
+- [Rust](https://www.rust-lang.org/tools/install) 1.92+
+- Windows 10+：MSVC 工具链（VS2022「使用 C++ 的桌面开发」负载）、Windows SDK，并确保 `cmake` 在 `PATH`
+- macOS 15+：Xcode Command Line Tools
+- Linux（以 Ubuntu 24.04 为例）：
+
+```bash
+sudo apt-get install -y gcc g++ clang cmake pkg-config libfontconfig-dev libwayland-dev libwebkit2gtk-4.1-dev libxkbcommon-x11-dev libx11-xcb-dev libssl-dev libzstd-dev libvulkan1
+```
+
+运行 GPUI 应用还需要可用的 Vulkan 图形环境。
 
 #### 步骤
 
 #### 1. 克隆本仓库
 
-```
+```bash
 git clone https://github.com/lanyeeee/picacomic-downloader.git
-```
-
-#### 2.安装依赖
-
-```
 cd picacomic-downloader
-pnpm install
 ```
 
-#### 3.构建(build)
+#### 2. 构建(build)
 
+```bash
+cargo build --release -p picadowner-app
 ```
-pnpm tauri build
+
+产物在 `target/release/picadowner`（Windows 为 `target/release/picadowner.exe`）。
+
+#### 3. 运行
+
+```bash
+cargo run --release -p picadowner-app
+```
+
+#### 4. 制作 Windows 安装包（NSIS）
+
+安装 NSIS 并确保 `makensis` 在 `PATH` 中：
+
+```bash
+makensis /DVERSION=0.9.0 installer/windows/nsis/picadowner.nsi
+```
+
+生成的安装包位于仓库根目录。
+
+#### 测试
+
+```bash
+cargo test --workspace
 ```
 # 提交PR
 **PR请提交至`develop`分支**
