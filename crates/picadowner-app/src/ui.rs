@@ -13,7 +13,7 @@ use gpui_kit::component::{
     tab::{Tab, TabBar, TabVariant},
     scroll::ScrollableElement,
     switch::Switch,
-    ActiveTheme as _, Disableable, ThemeStyled, WindowExt,
+    ActiveTheme as _, Disableable, Icon, Sizable, ThemeStyled, WindowExt,
 };
 use gpui_kit::component::notification::Notification;
 use gpui_kit::assets::IconName;
@@ -62,6 +62,39 @@ fn gpu_image_format(name: &str) -> Option<ImageFormat> {
 
 fn thumb_url(thumb: &ImageRespData) -> String {
     image_url(&thumb.file_server, &thumb.path)
+}
+
+/// 本地封面扩展名 -> GPUI 图片格式。
+fn local_image_format(path: &std::path::Path) -> Option<ImageFormat> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => Some(ImageFormat::Png),
+        "jpg" | "jpeg" => Some(ImageFormat::Jpeg),
+        "webp" => Some(ImageFormat::Webp),
+        "gif" => Some(ImageFormat::Gif),
+        "bmp" => Some(ImageFormat::Bmp),
+        "ico" => Some(ImageFormat::Ico),
+        "tif" | "tiff" => Some(ImageFormat::Tiff),
+        _ => None,
+    }
+}
+
+/// 封面加载中/加载失败占位：图标在给定区域内上下左右居中。
+fn cover_placeholder(width: f32, height: f32, bg: Hsla, loading: bool) -> AnyElement {
+    let icon = if loading {
+        IconName::LoaderCircle
+    } else {
+        IconName::ImageOff
+    };
+    div()
+        .w(px(width))
+        .h(px(height))
+        .bg(bg)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(Icon::new(icon).with_size(px(28.)))
+        .into_any_element()
 }
 
 fn avatar_url(profile: &UserProfileDetailRespData) -> String {
@@ -739,6 +772,28 @@ impl RootView {
         .detach();
     }
 
+    /// 把图片缓存中的封面渲染为卡片图；加载中/失败时用居中图标占位。
+    fn cover_image_element(
+        &self,
+        cx: &Context<Self>,
+        id: String,
+        cached: Option<Arc<Image>>,
+        width: f32,
+        height: f32,
+    ) -> AnyElement {
+        let bg = cx.theme().muted;
+        if let Some(image) = cached {
+            img(image)
+                .id(id)
+                .w(px(width))
+                .h(px(height))
+                .with_fallback(move || cover_placeholder(width, height, bg, false))
+                .into_any_element()
+        } else {
+            cover_placeholder(width, height, bg, true)
+        }
+    }
+
     fn cover(
         &self,
         cx: &mut Context<Self>,
@@ -747,33 +802,62 @@ impl RootView {
         width: f32,
         height: f32,
     ) -> AnyElement {
-        let bg = cx.theme().muted;
         let images = self.state.read(cx).images.clone();
         let cached = images.read(cx).get(&url);
         if cached.is_none() {
             self.load_image(url.clone(), cx);
         }
-        if let Some(image) = cached {
-            img(image)
-                .id(id)
-                .w(px(width))
-                .h(px(height))
-                .with_fallback(move || {
-                    div()
-                        .size_full()
-                        .bg(bg)
-                        .child("无封面")
-                        .into_any_element()
-                })
-                .into_any_element()
-        } else {
-            div()
-                .w(px(width))
-                .h(px(height))
-                .bg(bg)
-                .child("加载中")
-                .into_any_element()
+        self.cover_image_element(cx, id, cached, width, height)
+    }
+
+    /// 本地库存封面：直接从磁盘读取已下载的封面文件，不走网络。
+    fn local_cover(
+        &self,
+        cx: &mut Context<Self>,
+        id: String,
+        cover_path: Option<PathBuf>,
+        fallback_url: String,
+        width: f32,
+        height: f32,
+    ) -> AnyElement {
+        let Some(path) = cover_path else {
+            return self.cover(cx, id, fallback_url, width, height);
+        };
+        if !path.exists() {
+            return self.cover(cx, id, fallback_url, width, height);
         }
+        let key = format!("file:{}", path.display());
+        let images = self.state.read(cx).images.clone();
+        let cached = images.read(cx).get(&key);
+        if cached.is_none() {
+            self.load_local_image(key.clone(), path, cx);
+        }
+        self.cover_image_element(cx, id, cached, width, height)
+    }
+
+    fn load_local_image(&self, key: String, path: PathBuf, cx: &mut Context<Self>) {
+        let images = self.state.read(cx).images.clone();
+        let started = images.update(cx, |cache, cx| {
+            let started = cache.begin_load(key.clone());
+            if started {
+                cx.notify();
+            }
+            started
+        });
+        if !started {
+            return;
+        }
+        let format = local_image_format(&path);
+        cx.spawn(async move |_, cx| {
+            let image = format
+                .and_then(|format| std::fs::read(&path).ok().map(|bytes| (format, bytes)))
+                .map(|(format, bytes)| Arc::new(Image::from_bytes(format, bytes)));
+            let _ = images.update(cx, |cache, cx| {
+                cache.finish_load(&key, image);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn comic_card(
@@ -1415,9 +1499,10 @@ impl RootView {
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.pick_comic(pick_id.clone(), cx)
                                     }))
-                                    .child(self.cover(
+                                    .child(self.local_cover(
                                         cx,
                                         format!("downloaded-cover-img-{}", id),
+                                        comic.get_cover_path().ok(),
                                         image_url(&comic.thumb.file_server, &comic.thumb.path),
                                         88.0,
                                         118.0,
