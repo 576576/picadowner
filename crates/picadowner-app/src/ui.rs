@@ -1406,39 +1406,47 @@ impl RootView {
                     div()
                         .h_flex()
                         .gap_2()
+                        // 旧 Tauri 版 DownloadedComicCard.vue：复选框叠加在封面左上角。
                         .child(
-                            Checkbox::new(format!("downloaded-check-{}", id))
-                                .checked(is_checked)
-                                .on_change(cx.listener(move |this, value, _, cx| {
-                                    let state = this.state.clone();
-                                    let id = check_id.clone();
-                                    let checked_value = *value;
-                                    state.update(cx, |s, cx| {
-                                        if checked_value {
-                                            if !s.checked_downloaded.contains(&id) {
-                                                s.checked_downloaded.push(id);
-                                            }
-                                        } else {
-                                            s.checked_downloaded.retain(|x| x != &id);
-                                        }
-                                        cx.notify();
-                                    });
-                                })),
-                        )
-                        .child(
-                            div()
-                                .id(format!("downloaded-cover-{}", id))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.pick_comic(pick_id.clone(), cx)
-                                }))
-                                .child(self.cover(
-                                    cx,
-                                    format!("downloaded-cover-img-{}", id),
-                                    image_url(&comic.thumb.file_server, &comic.thumb.path),
-                                    88.0,
-                                    118.0,
-                                )),
+                            div().relative().w(px(88.)).h(px(118.)).flex_shrink_0().child(
+                                div()
+                                    .id(format!("downloaded-cover-{}", id))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.pick_comic(pick_id.clone(), cx)
+                                    }))
+                                    .child(self.cover(
+                                        cx,
+                                        format!("downloaded-cover-img-{}", id),
+                                        image_url(&comic.thumb.file_server, &comic.thumb.path),
+                                        88.0,
+                                        118.0,
+                                    )),
+                            )
+                            .child(
+                                div().absolute().top(px(4.)).left(px(4.))
+                                    .bg(cx.theme().background)
+                                    .rounded(px(3.))
+                                    .child(
+                                        Checkbox::new(format!("downloaded-check-{}", id))
+                                            .checked(is_checked)
+                                            .on_change(cx.listener(move |this, value, _, cx| {
+                                                let state = this.state.clone();
+                                                let id = check_id.clone();
+                                                let checked_value = *value;
+                                                state.update(cx, |s, cx| {
+                                                    if checked_value {
+                                                        if !s.checked_downloaded.contains(&id) {
+                                                            s.checked_downloaded.push(id);
+                                                        }
+                                                    } else {
+                                                        s.checked_downloaded.retain(|x| x != &id);
+                                                    }
+                                                    cx.notify();
+                                                });
+                                            })),
+                                    ),
+                            ),
                         )
                         .child(
                             div().v_flex().flex_1().min_w_0().gap_1().child(
