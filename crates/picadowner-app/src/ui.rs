@@ -622,7 +622,7 @@ impl RootView {
                     .child(Label::new("外观").id("settings-section-theme").mt(px(6.)))
                     .child(
                         div().h_flex().gap_1()
-                            .child(Button::new("theme-system").icon(IconName::Monitor).label("跟随系统").selected(pref == ThemePref::System)
+                            .child(Button::new("theme-system").compact().icon(IconName::Monitor).tooltip("跟随系统").selected(pref == ThemePref::System)
                                 .on_click({
                                     let state = state.clone();
                                     move |_, window, cx| {
@@ -630,7 +630,7 @@ impl RootView {
                                     state.update(cx, |s, cx| { s.theme_pref = ThemePref::System; s.persist_config(cx); });
                                     }
                                 }))
-                            .child(Button::new("theme-light").icon(IconName::Sun).label("浅色").selected(pref == ThemePref::Light)
+                            .child(Button::new("theme-light").compact().icon(IconName::Sun).tooltip("浅色").selected(pref == ThemePref::Light)
                                 .on_click({
                                     let state = state.clone();
                                     move |_, _, cx| {
@@ -638,7 +638,7 @@ impl RootView {
                                     state.update(cx, |s, cx| { s.theme_pref = ThemePref::Light; s.persist_config(cx); });
                                     }
                                 }))
-                            .child(Button::new("theme-dark").icon(IconName::Moon).label("深色").selected(pref == ThemePref::Dark)
+                            .child(Button::new("theme-dark").compact().icon(IconName::Moon).tooltip("深色").selected(pref == ThemePref::Dark)
                                 .on_click({
                                     let state = state.clone();
                                     move |_, _, cx| {
@@ -649,7 +649,7 @@ impl RootView {
                     )
                     .child(
                         div().h_flex().gap_1().mt(px(6.)).justify_end()
-                            .child(Button::new("open-config-dir").icon(IconName::FolderOpen).label("打开配置目录").on_click(move |_, _, cx| {
+                            .child(Button::new("open-config-dir").compact().icon(IconName::FolderOpen).tooltip("打开配置目录").on_click(move |_, _, cx| {
                                 state_config_dir.update(cx, |s, cx| {
                                     let core = s.core();
                                     let result = picadowner_core::service::show_config_in_file_manager(core);
@@ -955,8 +955,9 @@ impl RootView {
                     .child(
                         Button::new("search-button")
                             .primary()
+                            .compact()
                             .icon(IconName::Search)
-                            .label("搜索")
+                            .tooltip("搜索漫画")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.state.update(cx, |s, cx| {
                                     s.search_page = 1;
@@ -972,8 +973,9 @@ impl RootView {
                     .child(Input::new(&comic_id_input).flex_1())
                     .child(
                         Button::new("open-comic-by-id")
+                            .compact()
                             .icon(IconName::ArrowRight)
-                            .label("打开")
+                            .tooltip("按漫画 ID 打开章节详情")
                             .on_click(cx.listener(|this, _, _, cx| this.pick_comic_from_input(cx))),
                     ),
             )
@@ -1046,7 +1048,6 @@ impl RootView {
                         Button::new("fav-load")
                             .compact()
                             .icon(IconName::RefreshCw)
-                            .label("加载收藏夹")
                             .tooltip("重新读取当前账号的收藏夹列表")
                             .on_click(cx.listener(|this, _, _, cx| this.load_favorite(cx))),
                     )
@@ -1054,8 +1055,7 @@ impl RootView {
                         Button::new("fav-download-all")
                             .compact()
                             .icon(IconName::Download)
-                            .label("一键下载整个收藏夹")
-                            .tooltip("下载收藏夹中所有漫画的全部章节，已下载章节会自动跳过")
+                            .tooltip("下载整个收藏夹：下载所有漫画的全部章节，已下载章节会自动跳过")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.run_core_async(
                                     cx,
@@ -1129,7 +1129,7 @@ impl RootView {
                         Button::new("rank-load")
                             .compact()
                             .icon(IconName::RefreshCw)
-                            .label("刷新榜单")
+                            .tooltip("刷新当前榜单")
                             .on_click(cx.listener(|this, _, _, cx| this.load_rank(cx))),
                     ),
             )
@@ -1214,7 +1214,9 @@ impl RootView {
             .child(
                 div().h_flex().gap_2().child(
                     Button::new("chapter-refresh")
-                        .label("刷新")
+                        .compact()
+                        .icon(IconName::RefreshCw)
+                        .tooltip("重新加载章节列表")
                         .on_click(cx.listener(|this, _, _, cx| {
                             let id = this
                                 .state
@@ -1229,7 +1231,9 @@ impl RootView {
                 .child(
                     Button::new("chapter-download-checked")
                         .primary()
-                        .label("下载勾选章节")
+                        .compact()
+                        .icon(IconName::Download)
+                        .tooltip("下载勾选章节")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let state = this.state.clone();
                             let comic = comic_for_download.clone();
@@ -1292,7 +1296,9 @@ impl RootView {
                             let open_state = open_state.clone();
                             this.child(
                                 Button::new("chapter-open-dir")
-                                    .label("打开下载目录")
+                                    .compact()
+                                    .icon(IconName::FolderOpen)
+                                    .tooltip("打开下载目录")
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         let core = open_state.read(cx).core();
                                         let _ = picadowner_core::service::show_path_in_file_manager(
@@ -1512,7 +1518,7 @@ impl RootView {
                     .child(Input::new(&export_input).flex_1())
                     .child({
                         let input = export_input.clone();
-                        Button::new("pick-export-dir-main").icon(IconName::Folder).label("选择").on_click(cx.listener(
+                        Button::new("pick-export-dir-main").compact().icon(IconName::Folder).tooltip("选择导出目录").on_click(cx.listener(
                             move |_, _, window, cx| {
                                 if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                                     set_input_value(&input, dir.display().to_string(), window, cx);
@@ -1522,7 +1528,7 @@ impl RootView {
                     })
                     .child({
                         let input = export_input.clone();
-                        Button::new("open-export-dir-main").icon(IconName::FolderOpen).label("打开").on_click(cx.listener(
+                        Button::new("open-export-dir-main").compact().icon(IconName::FolderOpen).tooltip("打开导出目录").on_click(cx.listener(
                             move |this, _, _, cx| {
                                 let dir = input.read(cx).value().to_string();
                                 this.run_core_sync(cx, move |core| {
@@ -1540,14 +1546,14 @@ impl RootView {
                         Button::new("downloaded-refresh")
                             .compact()
                             .icon(IconName::RefreshCw)
-                            .label("刷新库存")
+                            .tooltip("刷新本地库存")
                             .on_click(cx.listener(|this, _, _, cx| this.load_downloaded(cx))),
                     )
                     .child(
                         Button::new("downloaded-update")
                             .compact()
-                            .icon(IconName::RotateCw)
-                            .label("更新已下载漫画")
+                            .icon(IconName::Database)
+                            .tooltip("更新已下载漫画")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.run_core_async(
                                     cx,
@@ -1650,7 +1656,7 @@ impl RootView {
                 )
                 .child(
                     div().h_flex().gap_2()
-                        .child(Button::new(format!("pause-{}", pause_id)).label("暂停").on_click(cx.listener(move |this, _, _, cx| {
+                        .child(Button::new(format!("pause-{}", pause_id)).compact().icon(IconName::Pause).tooltip("暂停").on_click(cx.listener(move |this, _, _, cx| {
                             let state = this.state.clone();
                             let core = state.read(cx).core();
                             let result = picadowner_core::service::pause_download_task(core, pause_id.clone());
@@ -1659,7 +1665,7 @@ impl RootView {
                                 Err(err) => s.set_error("暂停失败", err.err_message, cx),
                             });
                         })))
-                        .child(Button::new(format!("resume-{}", resume_id)).label("继续").on_click(cx.listener(move |this, _, _, cx| {
+                        .child(Button::new(format!("resume-{}", resume_id)).compact().icon(IconName::Play).tooltip("继续").on_click(cx.listener(move |this, _, _, cx| {
                             let state = this.state.clone();
                             let core = state.read(cx).core();
                             let result = picadowner_core::service::resume_download_task(core, resume_id.clone());
@@ -1668,7 +1674,7 @@ impl RootView {
                                 Err(err) => s.set_error("继续失败", err.err_message, cx),
                             });
                         })))
-                        .child(Button::new(format!("cancel-{}", cancel_id)).label("取消").on_click(cx.listener(move |this, _, _, cx| {
+                        .child(Button::new(format!("cancel-{}", cancel_id)).compact().icon(IconName::CircleX).tooltip("取消").on_click(cx.listener(move |this, _, _, cx| {
                             let state = this.state.clone();
                             let core = state.read(cx).core();
                             let result = picadowner_core::service::cancel_download_task(core, cancel_id.clone());
@@ -1764,8 +1770,8 @@ impl Render for RootView {
                 div().h_flex().gap_2().p_2()
                     .child(Label::new("Authorization"))
                     .child(Input::new(&token_input).w(px(360.)))
-                    .child(Button::new("apply-token").icon(IconName::Check).label("应用").on_click(cx.listener(|this, _, _, cx| this.apply_token(cx))))
-                    .child(Button::new("login").primary().icon(IconName::LogIn).label("登录").on_click(cx.listener(|this, _, window, cx| this.open_login(window, cx))))
+                    .child(Button::new("apply-token").compact().icon(IconName::Check).tooltip("应用 token").on_click(cx.listener(|this, _, _, cx| this.apply_token(cx))))
+                    .child(Button::new("login").primary().compact().icon(IconName::LogIn).tooltip("登录账号").on_click(cx.listener(|this, _, window, cx| this.open_login(window, cx))))
                     .child(div().h_flex().gap_2().ml_auto().children(identity)),
             )
             .child(
@@ -1812,7 +1818,7 @@ impl Render for RootView {
                                     .child(Input::new(&download_input).flex_1())
                                     .child({
                                         let input = download_input.clone();
-                                        Button::new("pick-main-download-dir").icon(IconName::Folder).label("选择").on_click(cx.listener(move |_, _, window, cx| {
+                                        Button::new("pick-main-download-dir").compact().icon(IconName::Folder).tooltip("选择下载目录").on_click(cx.listener(move |_, _, window, cx| {
                                             if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                                                 set_input_value(&input, dir.display().to_string(), window, cx);
                                             }
@@ -1820,7 +1826,7 @@ impl Render for RootView {
                                     })
                                     .child({
                                         let input = download_input.clone();
-                                        Button::new("open-main-download-dir").icon(IconName::FolderOpen).label("打开").on_click(cx.listener(move |this, _, _, cx| {
+                                        Button::new("open-main-download-dir").compact().icon(IconName::FolderOpen).tooltip("打开下载目录").on_click(cx.listener(move |this, _, _, cx| {
                                             let dir = input.read(cx).value().to_string();
                                             this.run_core_sync(cx, move |core| {
                                                 picadowner_core::service::show_path_in_file_manager(core, &dir)
